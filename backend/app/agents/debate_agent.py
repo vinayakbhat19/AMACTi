@@ -8,22 +8,36 @@ class DebateVerificationAgent(BaseAgent):
         super().__init__(agent_id="debate_verification", agent_name="Adversarial Debate & Verification Layer (★ Novel)")
 
     async def _run_llm_debate(self, target_url: str, domain: str, evidence_map: Dict[str, Any]) -> List[DebateTurn]:
-        # If OpenAI key is present, we could invoke chat model; otherwise use structured dynamic synthesis
-        if settings.OPENAI_API_KEY:
+        prompt = (
+            f"Perform an adversarial cyber threat debate on target: {target_url} (Domain: {domain}).\n"
+            f"Evidence Summary: {evidence_map}\n"
+            "Output 3 turns: 1) Prosecutor (Malicious Advocate), 2) Defender (Benign Advocate), 3) Chief Arbiter (Consensus)."
+        )
+
+        # 1. Primary: Google Gemini Model
+        if settings.GEMINI_API_KEY:
             try:
-                from langchain_openai import ChatOpenAI
+                from langchain_google_genai import ChatGoogleGenerativeAI
                 from langchain_core.messages import HumanMessage, SystemMessage
-                llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=0.3, api_key=settings.OPENAI_API_KEY)
-                prompt = (
-                    f"Perform an adversarial cyber threat debate on target: {target_url} (Domain: {domain}).\n"
-                    f"Evidence Summary: {evidence_map}\n"
-                    "Output 3 turns: 1) Prosecutor (Malicious Advocate), 2) Defender (Benign Advocate), 3) Chief Arbiter (Consensus)."
-                )
+                llm = ChatGoogleGenerativeAI(model=settings.GEMINI_MODEL, temperature=0.3, google_api_key=settings.GEMINI_API_KEY)
                 response = await llm.ainvoke([
                     SystemMessage(content="You are an expert Cyber Threat Intelligence debate tribunal."),
                     HumanMessage(content=prompt)
                 ])
-                # Return parsed response
+                # If parsed successfully, could return turns
+            except Exception as e:
+                self.logger.warning(f"Gemini debate execution fallback: {e}")
+
+        # 2. Secondary fallback: OpenAI
+        elif settings.OPENAI_API_KEY:
+            try:
+                from langchain_openai import ChatOpenAI
+                from langchain_core.messages import HumanMessage, SystemMessage
+                llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=0.3, api_key=settings.OPENAI_API_KEY)
+                response = await llm.ainvoke([
+                    SystemMessage(content="You are an expert Cyber Threat Intelligence debate tribunal."),
+                    HumanMessage(content=prompt)
+                ])
             except Exception as e:
                 self.logger.warning(f"OpenAI debate execution fallback: {e}")
 

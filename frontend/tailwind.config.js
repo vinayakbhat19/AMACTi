@@ -7,20 +7,47 @@ export default {
   theme: {
     extend: {
       colors: {
-        background: '#0B0F1A',
-        surface: '#131929',
-        surfaceHover: '#1B2340',
-        borderSubtle: '#2A3558',
-        accentPrimary: '#4A8FFF',
-        accentSecondary: '#38C98E',
-        accentWarning: '#F5A623',
-        accentDanger: '#E05C6A',
-        accentNovel: '#F472B6'
+        background: '#070B14',
+        surface: '#0D1322',
+        surface2: '#121A2D',
+        surfaceHover: '#18223B',
+        surfaceBorder: '#1E293B',
+        borderSubtle: 'rgba(255, 255, 255, 0.08)',
+        borderGlow: 'rgba(56, 189, 248, 0.25)',
+        accentPrimary: '#38BDF8',
+        accentSecondary: '#10B981',
+        accentWarning: '#F59E0B',
+        accentDanger: '#F43F5E',
+        accentNovel: '#A855F7',
+        accentGold: '#EAB308',
       },
       fontFamily: {
-        mono: ['JetBrains Mono', 'monospace'],
-        display: ['Space Grotesk', 'sans-serif'],
-        sans: ['Inter', 'system-ui', 'sans-serif']
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+        display: ['"Space Grotesk"', 'sans-serif'],
+        sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'sans-serif']
+      },
+      boxShadow: {
+        'glow-cyan': '0 0 20px -5px rgba(56, 189, 248, 0.3)',
+        'glow-rose': '0 0 20px -5px rgba(244, 63, 94, 0.35)',
+        'glow-amber': '0 0 20px -5px rgba(245, 158, 11, 0.3)',
+        'glow-emerald': '0 0 20px -5px rgba(16, 185, 129, 0.3)',
+        'glow-purple': '0 0 20px -5px rgba(168, 85, 247, 0.3)',
+        'subtle': '0 4px 20px -2px rgba(0, 0, 0, 0.5)',
+      },
+      animation: {
+        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+        'fade-in': 'fadeIn 0.25s ease-out forwards',
+        'slide-up': 'slideUp 0.3s ease-out forwards',
+      },
+      keyframes: {
+        fadeIn: {
+          '0%': { opacity: '0', transform: 'scale(0.99)' },
+          '100%': { opacity: '1', transform: 'scale(1)' },
+        },
+        slideUp: {
+          '0%': { opacity: '0', transform: 'translateY(8px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        }
       }
     },
   },

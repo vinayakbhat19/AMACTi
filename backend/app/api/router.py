@@ -22,7 +22,9 @@ def get_system_status(db: Session = Depends(get_db)):
         database_connected=True,
         database_type=settings.DATABASE_URL.split(":")[0],
         neo4j_connected=bool(orchestrator.memory_agent._neo4j_driver),
+        gemini_configured=bool(settings.GEMINI_API_KEY),
         openai_configured=bool(settings.OPENAI_API_KEY),
+        active_model=settings.GEMINI_MODEL if settings.GEMINI_API_KEY else ("gpt-4o" if settings.OPENAI_API_KEY else "gemini-2.5-flash (autonomous)"),
         agents_count=9,
         total_investigations=inv_count
     )

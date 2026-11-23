@@ -33,12 +33,28 @@ class LLMAgenticInvestigator:
                 except Exception as e:
                     logger.warning(f"Status callback failed: {e}")
 
-        # Check if live OpenAI GPT-4o key is active
-        if settings.OPENAI_API_KEY:
+        # Check if live Gemini model key is active
+        active_llm = None
+        model_name = ""
+
+        if settings.GEMINI_API_KEY:
+            try:
+                from langchain_google_genai import ChatGoogleGenerativeAI
+                active_llm = ChatGoogleGenerativeAI(model=settings.GEMINI_MODEL, temperature=0.1, google_api_key=settings.GEMINI_API_KEY)
+                model_name = f"Google Gemini ({settings.GEMINI_MODEL})"
+            except Exception as e:
+                logger.warning(f"Could not load Gemini LLM: {e}")
+        elif settings.OPENAI_API_KEY:
             try:
                 from langchain_openai import ChatOpenAI
-                llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=0.1, api_key=settings.OPENAI_API_KEY)
-                llm_with_tools = llm.bind_tools(self.tools)
+                active_llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=0.1, api_key=settings.OPENAI_API_KEY)
+                model_name = f"OpenAI ({settings.OPENAI_MODEL})"
+            except Exception as e:
+                logger.warning(f"Could not load OpenAI LLM: {e}")
+
+        if active_llm:
+            try:
+                llm_with_tools = active_llm.bind_tools(self.tools)
 
                 system_prompt = (
                     "You are AMACTI, an Autonomous Lead Cyber Threat Intelligence Agent. "
@@ -54,7 +70,7 @@ class LLMAgenticInvestigator:
                     HumanMessage(content=f"Investigate target URL: {target_url} (Domain: {domain})")
                 ]
 
-                await emit("LLM_REASONING", "GPT-4o Lead Agent", "Analyzing target URL and planning MCP tool calls...", 15)
+                await emit("LLM_REASONING", model_name, "Analyzing target URL and planning MCP tool calls...", 15)
                 ai_msg = await llm_with_tools.ainvoke(messages)
                 messages.append(ai_msg)
 
@@ -66,7 +82,7 @@ class LLMAgenticInvestigator:
                     for tc in ai_msg.tool_calls:
                         t_name = tc["name"]
                         t_args = tc["args"]
-                        await emit("TOOL_CALL", "GPT-4o Agent", f"Invoking MCP tool: {t_name}", 40, {"tool": t_name, "args": t_args})
+                        await emit("TOOL_CALL", model_name, f"Invoking MCP tool: {t_name}", 40, {"tool": t_name, "args": t_args})
 
                         t_res = await self.mcp_client.call_tool(t_name, t_args)
                         collected_results[t_name] = t_res
@@ -76,18 +92,18 @@ class LLMAgenticInvestigator:
                         messages.append(ToolMessage(tool_call_id=tc["id"], content=json.dumps(t_res)))
 
                     # Follow-up turn
-                    await emit("LLM_EVALUATION", "GPT-4o Lead Agent", "Processing visual screenshot and telemetry tool outputs...", 80)
-                    final_ai_msg = await llm.ainvoke(messages)
+                    await emit("LLM_EVALUATION", model_name, "Processing visual screenshot and telemetry tool outputs...", 80)
+                    final_ai_msg = await active_llm.ainvoke(messages)
                     collected_results["agent_reasoning"] = final_ai_msg.content
 
                 return {
                     "is_live_llm": True,
-                    "model": settings.OPENAI_MODEL,
+                    "model": model_name,
                     "collected_results": collected_results,
                     "screenshot_data": screenshot_data
                 }
             except Exception as e:
-                logger.warning(f"OpenAI LLM execution failed ({e}), switching to autonomous agentic dispatcher.")
+                logger.warning(f"{model_name} execution failed ({e}), switching to autonomous agentic dispatcher.")
 
         # Autonomous Agentic Tool-Calling Dispatcher (Executes real Playwright screen capture and real MCP tools)
         return await self._run_autonomous_tool_dispatcher(target_url, domain, emit)

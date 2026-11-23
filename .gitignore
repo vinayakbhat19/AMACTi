@@ -40,3 +40,9 @@ frontend/.vite/
 # Docker volumes
 pgdata/
 neo4jdata/
+
+# Runtime screenshots
+backend/data/screenshots/*.png
+
+# Downloaded Skills
+.skills/

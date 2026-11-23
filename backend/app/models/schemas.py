@@ -89,6 +89,8 @@ class SystemStatusResponse(BaseModel):
     database_connected: bool
     database_type: str
     neo4j_connected: bool
-    openai_configured: bool
+    gemini_configured: bool = False
+    openai_configured: bool = False
+    active_model: str = "gemini-2.5-flash"
     agents_count: int
     total_investigations: int

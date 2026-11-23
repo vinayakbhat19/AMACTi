@@ -138,23 +138,53 @@ class BrowserVisualService:
         img.save(output_file, "PNG")
 
     async def analyze_with_gpt4o_vision(self, data_uri: str, target_url: str, dom_data: Dict[str, Any]) -> Dict[str, Any]:
-        # If OpenAI API Key is configured, execute real GPT-4o Vision analysis
-        if settings.OPENAI_API_KEY and data_uri.startswith("data:image/"):
+        return await self.analyze_with_gemini_vision(data_uri, target_url, dom_data)
+
+    async def analyze_with_gemini_vision(self, data_uri: str, target_url: str, dom_data: Dict[str, Any]) -> Dict[str, Any]:
+        prompt = (
+            f"Perform real-time visual cyber threat inspection for target: {target_url}\n"
+            f"DOM Context: {dom_data}\n\n"
+            "Analyze the attached screenshot:\n"
+            "1. Is it visually impersonating a known brand/financial institution? Which one?\n"
+            "2. Does it contain credential harvesting input fields (passwords, PINs, OTPs)?\n"
+            "3. Does it display urgency pressure banners ('account suspended', '24 hours')?\n"
+            "4. Rate phishing risk score from 0.0 (safe) to 1.0 (malicious phishing).\n"
+            "Provide findings in structured JSON with keys: brand_detected, domain_brand_match (bool), has_credential_form (bool), visual_urgency_detected (bool), risk_score (float), findings (list of strings)."
+        )
+
+        # 1. Primary: Google Gemini Vision
+        if settings.GEMINI_API_KEY and data_uri.startswith("data:image/"):
+            try:
+                from langchain_google_genai import ChatGoogleGenerativeAI
+                from langchain_core.messages import HumanMessage, SystemMessage
+                llm = ChatGoogleGenerativeAI(model=settings.GEMINI_MODEL, temperature=0.1, google_api_key=settings.GEMINI_API_KEY)
+
+                msg = HumanMessage(content=[
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": data_uri}
+                ])
+
+                resp = await llm.ainvoke([
+                    SystemMessage(content="You are an expert AI Cyber Threat Visual Intelligence Inspector."),
+                    msg
+                ])
+
+                import json
+                text = resp.content
+                if "```json" in text:
+                    text = text.split("```json")[1].split("```")[0].strip()
+                elif "```" in text:
+                    text = text.split("```")[1].split("```")[0].strip()
+                return json.loads(text)
+            except Exception as e:
+                logger.warning(f"Gemini Vision API call exception: {e}")
+
+        # 2. Secondary fallback: OpenAI Vision
+        elif settings.OPENAI_API_KEY and data_uri.startswith("data:image/"):
             try:
                 from langchain_openai import ChatOpenAI
                 from langchain_core.messages import HumanMessage, SystemMessage
                 llm = ChatOpenAI(model="gpt-4o", max_tokens=600, temperature=0.1, api_key=settings.OPENAI_API_KEY)
-
-                prompt = (
-                    f"Perform real-time visual cyber threat inspection for target: {target_url}\n"
-                    f"DOM Context: {dom_data}\n\n"
-                    "Analyze the attached screenshot:\n"
-                    "1. Is it visually impersonating a known brand/financial institution? Which one?\n"
-                    "2. Does it contain credential harvesting input fields (passwords, PINs, OTPs)?\n"
-                    "3. Does it display urgency pressure banners ('account suspended', '24 hours')?\n"
-                    "4. Rate phishing risk score from 0.0 (safe) to 1.0 (malicious phishing).\n"
-                    "Provide findings in structured JSON with keys: brand_detected, domain_brand_match (bool), has_credential_form (bool), visual_urgency_detected (bool), risk_score (float), findings (list of strings)."
-                )
 
                 msg = HumanMessage(content=[
                     {"type": "text", "text": prompt},
@@ -174,7 +204,7 @@ class BrowserVisualService:
                     text = text.split("```")[1].split("```")[0].strip()
                 return json.loads(text)
             except Exception as e:
-                logger.warning(f"GPT-4o Vision API call exception: {e}")
+                logger.warning(f"OpenAI Vision API call exception: {e}")
 
         # Deterministic visual intelligence parser
         is_official = any(d in target_url.lower() for d in [

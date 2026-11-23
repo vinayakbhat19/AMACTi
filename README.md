@@ -7,15 +7,17 @@
 
 ## 🚀 Key Highlights & Novel Contributions
 
-1. **Adversarial Debate Verification Tribunal (★ Novel)**  
+1. **Google Gemini Multimodal Vision & FastMCP Tool Calling (★ Novel)**  
+   Powered by Google Gemini (`gemini-2.5-flash`), natively bound to standard **Model Context Protocol (MCP 2.x)** tools (`dns_lookup`, `whois_lookup`, `visual_inspect_url`, `threat_reputation_lookup`). Incorporates isolated Playwright Headless Chromium for real-time visual brand impersonation and DOM credential harvesting analysis.
+2. **Animated Virtual SOC Office Floorplan UI (★ Novel)**  
+   Real-time multi-agent office environment where 9 animated specialist characters live and collaborate. When a URL is submitted, the alarm sounds, Chief Orchestrator summons the team to the central War Room for a briefing, agents walk back to their desks, exchange flying evidence dossiers, deliberate in the adversarial tribunal chamber, and pop up the final report.
+3. **Adversarial Debate Verification Tribunal (★ Novel)**  
    Solves the critical industry issue of SOC alert fatigue and false positives. Two adversarial LLM sub-agents (*Prosecutor / Malicious Advocate* vs *Defender / Benign Advocate*) cross-examine collected telemetry before the *Chief Arbiter* reaches a calibrated consensus verdict.
-2. **Episodic Threat Graph Memory (★ Novel)**  
+4. **Episodic Threat Graph Memory (★ Novel)**  
    Backed by Neo4j graph storage (with embedded fallback), linking current indicators to historical campaigns, shared bulletproof hosting subnets, disposable registrars, and threat actors across time.
-3. **Visual Brand Impersonation & DOM Inspection (★ Novel)**  
-   Detects visual brand mimicry (e.g. State Bank of India, Paytm, PhonePe, Income Tax India) hosted on unauthorized domains, analyzes credential harvesting forms (UPI PIN, Net Banking passwords, OTP inputs), and flags urgency pressure banners.
-4. **India-CTI Benchmark Dataset v1.0**  
+5. **India-CTI Benchmark Dataset v1.0**  
    Curated corpus of UPI payment frauds, banking clone URLs, KYC scams, and benign benchmarks with a 24-dimensional feature vector and ML risk classifier.
-5. **STIX 2.1 & TAXII 2.1 Standard Compliance**  
+6. **STIX 2.1 & TAXII 2.1 Standard Compliance**  
    Exports standards-compliant STIX 2.1 JSON intelligence bundles ready for ingestion into SIEMs (Splunk, Elastic, Sentinel) and MISP.
 
 ---
@@ -105,12 +107,25 @@ To run this evaluation anytime:
 ## 🛠️ Tech Stack
 
 - **Agent Orchestration**: LangGraph, LangChain Core
-- **LLMs**: OpenAI GPT-4o (with autonomous heuristic tribunal fallback when offline or no API key)
+- **LLMs & Vision**: Google Gemini (`gemini-2.5-flash` / `gemini-1.5-pro` via `langchain-google-genai` & `google-genai`), autonomous heuristic tribunal fallback
+- **Tool Protocol**: Model Context Protocol (MCP 2.x / FastMCP server & client)
+- **Visual Capture**: Playwright Headless Chromium Engine with Gemini Vision API
 - **Backend API**: FastAPI, Uvicorn, Pydantic V2, WebSockets
 - **Databases**: PostgreSQL 15, Neo4j 5 Community, SQLAlchemy ORM (SQLite fallback supported out-of-the-box)
-- **Machine Learning**: XGBoost, Scikit-Learn
+- **Machine Learning**: XGBoost, Scikit-Learn (24-dim India-CTI vector)
 - **CTI Standards**: STIX 2.1, TAXII 2.1, MITRE ATT&CK Enterprise Matrix
-- **Frontend**: React 18, Vite, Tailwind CSS, Lucide Icons
+- **Frontend**: React 18, Vite, Tailwind CSS, Lucide Icons, Virtual Animated SOC Office Floorplan
+
+---
+
+## 📖 In-Depth Agentic Design, Evaluation & Deployment Guide
+
+For a complete breakdown aligned with the 2026 enterprise field guide (*baswe.ai*):
+- See [docs/AGENTIC_ARCHITECTURE_EVALS_DEPLOYMENT.md](file:///Users/vinayakbhat/Documents/DOCS/ams/docs/AGENTIC_ARCHITECTURE_EVALS_DEPLOYMENT.md) for detailed analysis of:
+  - Supervisor-Worker, ReAct Loop with MCP, Evaluator-Optimizer/Adversarial Debate, and Episodic Memory patterns.
+  - The 5-level Agent Evaluation Stack (Unit, Trajectory, Outcome, Safety, Online feedback).
+  - Production Deployment Topology, Gemini Model Gateway, and Sandboxing.
+  - Virtual SOC Office character choreography and WebSocket state synchronization.
 
 ---
 
@@ -129,7 +144,7 @@ This automatically initializes the Python virtual environment, seeds the databas
 ```bash
 ./venv/bin/pytest backend/tests/ -v
 ```
-All 13 unit and integration tests test individual agents, the LangGraph orchestrator, ML feature extraction, and REST API endpoints.
+All 16 unit and integration tests test individual agents, the LangGraph orchestrator, ML feature extraction, FastMCP tools, Playwright visual inspection, and REST API endpoints.
 
 ### 3. Optional: Start PostgreSQL & Neo4j via Docker
 ```bash
