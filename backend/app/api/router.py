@@ -118,9 +118,21 @@ def submit_feedback(fb: AnalystFeedbackCreate, db: Session = Depends(get_db)):
     )
 
 @router.get("/dataset")
-def get_benchmark_dataset():
+def get_benchmark_dataset(
+    category: Optional[str] = None,
+    split: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0
+):
     from backend.app.ml.train import load_benchmark_dataset
-    return load_benchmark_dataset()
+    dataset = load_benchmark_dataset()
+    if category and category.upper() != "ALL":
+        dataset = [d for d in dataset if d.get("category", "").upper() == category.upper()]
+    if split and split.lower() in ["train", "test"]:
+        dataset = [d for d in dataset if d.get("split", "").lower() == split.lower()]
+    if limit is not None:
+        return dataset[offset : offset + limit]
+    return dataset
 
 # TAXII 2.1 Compliant Endpoints
 @router.get("/taxii2/collections")

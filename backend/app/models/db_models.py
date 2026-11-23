@@ -37,10 +37,13 @@ class IndiaCtiDatasetDB(Base):
     __tablename__ = "india_cti_dataset"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    sample_id = Column(String(64), nullable=True, index=True)
     url = Column(Text, nullable=False, index=True)
     domain = Column(String(255), nullable=False)
     label = Column(String(32), nullable=False)  # MALICIOUS / BENIGN
-    category = Column(String(64), nullable=False) # UPI, KYC, BANKING, GOVT, TECH, etc.
+    category = Column(String(64), nullable=False) # BANKING, UPI, GOVT, TELECOM, ECOMMERCE_LOGISTICS
     targeted_entity = Column(String(128), nullable=True)
+    split = Column(String(16), default="train", nullable=False) # train / test
+    description = Column(Text, nullable=True)
     features = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
