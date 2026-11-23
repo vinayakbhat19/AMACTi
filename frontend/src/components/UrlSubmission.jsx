@@ -87,11 +87,11 @@ export default function UrlSubmission({ onInvestigate, isLoading }) {
                 Target URL Investigation Console
               </h2>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold uppercase tracking-wider">
-                Ready for Dispatch
+                Arbitrary URL Ingestion Active
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Submit any suspicious domain, banking clone, or shortened link for multi-agent parallel forensics & adversarial debate.
+              Paste <span className="text-sky-300 font-medium">any arbitrary internet link, domain, or IP</span>. The 9-agent pipeline executes real-time Playwright capture, live lexical entropy, MCP reconnaissance, and Gemini tribunal debate on zero-shot unseen targets.
             </p>
           </div>
 
@@ -119,7 +119,7 @@ export default function UrlSubmission({ onInvestigate, isLoading }) {
                   if (validationError) setValidationError('');
                 }}
                 disabled={isLoading}
-                placeholder="Enter suspicious URL or domain (e.g., http://paytm-kyc-verify-update.top/login.php)..."
+                placeholder="Paste ANY link to inspect (e.g. https://domain.com/login, http://scam.xyz/claim, https://github.com)..."
                 className="w-full pl-10 pr-24 py-3 bg-background/90 text-slate-100 placeholder-slate-500 text-sm font-mono rounded-xl border border-surfaceBorder focus:border-sky-500/60 focus:ring-2 focus:ring-sky-500/20 focus:outline-none transition disabled:opacity-50"
               />
 

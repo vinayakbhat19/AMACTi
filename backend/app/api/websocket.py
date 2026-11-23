@@ -44,7 +44,7 @@ async def websocket_investigate(websocket: WebSocket):
                 confidence=report.confidence,
                 summary=report.summary,
                 targeted_brand=report.targeted_brand,
-                report_data=report.dict()
+                report_data=report.model_dump()
             )
             db.add(db_record)
             db.commit()
@@ -57,7 +57,7 @@ async def websocket_investigate(websocket: WebSocket):
         # Send final completed report
         await websocket.send_text(json.dumps({
             "type": "COMPLETE",
-            "report": report.dict()
+            "report": report.model_dump()
         }))
 
     except WebSocketDisconnect:

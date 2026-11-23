@@ -44,11 +44,14 @@ class InvestigationOrchestrator:
         status_callback: Optional[Callable[[Dict[str, Any]], Any]] = None
     ) -> InvestigationReport:
         investigation_id = str(uuid.uuid4())
-        domain = self._extract_domain(request.url)
+        raw_url = request.url.strip()
+        canonical_url = raw_url if raw_url.startswith(("http://", "https://")) else f"https://{raw_url}"
+        request.url = canonical_url
+        domain = self._extract_domain(canonical_url)
 
         state: InvestigationState = {
             "investigation_id": investigation_id,
-            "target_url": request.url,
+            "target_url": canonical_url,
             "domain": domain,
             "tags": request.tags or [],
             "evidence_map": {},

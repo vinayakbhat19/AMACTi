@@ -75,7 +75,7 @@ class ThreatIntelAgent(BaseAgent):
             else:
                 # General unclassified domain
                 t = self.attack_catalog[4]  # Web Protocols
-                mapped_techniques.append(t.dict())
+                mapped_techniques.append(t.model_dump())
                 threat_actor = "Uncorrelated Activity"
                 campaign_tag = "Standard Web Traffic"
                 findings.append("General web traffic protocol detected; no specific actor cluster matched.")
