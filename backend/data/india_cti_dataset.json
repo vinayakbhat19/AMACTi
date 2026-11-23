@@ -1,0 +1,162 @@
+[
+  {
+    "url": "http://paytm-kyc-verify-update.top/login.php",
+    "domain": "paytm-kyc-verify-update.top",
+    "label": "MALICIOUS",
+    "category": "UPI",
+    "targeted_entity": "Paytm",
+    "description": "Fake KYC verification page collecting Paytm wallet credentials and UPI PIN"
+  },
+  {
+    "url": "http://sbi-reward-points-claim.xyz/sbi/verify",
+    "domain": "sbi-reward-points-claim.xyz",
+    "label": "MALICIOUS",
+    "category": "BANKING",
+    "targeted_entity": "State Bank of India",
+    "description": "SBI YONO reward point redemption scam harvesting net banking username and password"
+  },
+  {
+    "url": "http://phonepe-cashback-reward-scratch.buzz/win",
+    "domain": "phonepe-cashback-reward-scratch.buzz",
+    "label": "MALICIOUS",
+    "category": "UPI",
+    "targeted_entity": "PhonePe",
+    "description": "Fraudulent scratch card claiming ₹2,999 cashback requiring victim to approve UPI request"
+  },
+  {
+    "url": "http://incometax-gov-refund-claim.online/portal",
+    "domain": "incometax-gov-refund-claim.online",
+    "label": "MALICIOUS",
+    "category": "GOVT",
+    "targeted_entity": "Income Tax Department",
+    "description": "Income tax refund claim scam harvesting PAN card, Aadhaar, and debit card details"
+  },
+  {
+    "url": "http://hdfc-bank-netbanking-alert.club/security",
+    "domain": "hdfc-bank-netbanking-alert.club",
+    "label": "MALICIOUS",
+    "category": "BANKING",
+    "targeted_entity": "HDFC Bank",
+    "description": "Urgent security alert phishing link mimicking HDFC NetBanking customer login"
+  },
+  {
+    "url": "http://icici-imanager-kyc-validation.site/auth",
+    "domain": "icici-imanager-kyc-validation.site",
+    "label": "MALICIOUS",
+    "category": "BANKING",
+    "targeted_entity": "ICICI Bank",
+    "description": "Fake ICICI KYC validation portal demanding OTP and debit card grid values"
+  },
+  {
+    "url": "http://uidai-aadhaar-link-pan-portal.work/verify",
+    "domain": "uidai-aadhaar-link-pan-portal.work",
+    "label": "MALICIOUS",
+    "category": "GOVT",
+    "targeted_entity": "UIDAI",
+    "description": "Phishing portal claiming mandatory Aadhaar-PAN link to prevent account freeze"
+  },
+  {
+    "url": "http://gpay-instant-loan-approval.live/apply",
+    "domain": "gpay-instant-loan-approval.live",
+    "label": "MALICIOUS",
+    "category": "UPI",
+    "targeted_entity": "Google Pay",
+    "description": "Predatory fake loan portal using Google Pay branding to extract bank account details"
+  },
+  {
+    "url": "http://electricity-bill-unpaid-disconnection.icu/bill",
+    "domain": "electricity-bill-unpaid-disconnection.icu",
+    "label": "MALICIOUS",
+    "category": "GOVT",
+    "targeted_entity": "State Electricity Board",
+    "description": "Electricity power disconnection scam leading to fake bill payment gateway"
+  },
+  {
+    "url": "http://axis-bank-mobile-update.fit/login",
+    "domain": "axis-bank-mobile-update.fit",
+    "label": "MALICIOUS",
+    "category": "BANKING",
+    "targeted_entity": "Axis Bank",
+    "description": "Mobile banking login clone harvesting credentials"
+  },
+  {
+    "url": "https://onlinesbi.sbi",
+    "domain": "onlinesbi.sbi",
+    "label": "BENIGN",
+    "category": "BANKING",
+    "targeted_entity": "State Bank of India",
+    "description": "Official State Bank of India retail internet banking portal"
+  },
+  {
+    "url": "https://www.hdfcbank.com",
+    "domain": "hdfcbank.com",
+    "label": "BENIGN",
+    "category": "BANKING",
+    "targeted_entity": "HDFC Bank",
+    "description": "Official HDFC Bank primary web portal"
+  },
+  {
+    "url": "https://www.icicibank.com",
+    "domain": "icicibank.com",
+    "label": "BENIGN",
+    "category": "BANKING",
+    "targeted_entity": "ICICI Bank",
+    "description": "Official ICICI Bank portal"
+  },
+  {
+    "url": "https://paytm.com",
+    "domain": "paytm.com",
+    "label": "BENIGN",
+    "category": "UPI",
+    "targeted_entity": "Paytm",
+    "description": "Official One97 Communications Paytm website"
+  },
+  {
+    "url": "https://www.phonepe.com",
+    "domain": "phonepe.com",
+    "label": "BENIGN",
+    "category": "UPI",
+    "targeted_entity": "PhonePe",
+    "description": "Official PhonePe web portal"
+  },
+  {
+    "url": "https://www.incometax.gov.in",
+    "domain": "incometax.gov.in",
+    "label": "BENIGN",
+    "category": "GOVT",
+    "targeted_entity": "Income Tax Department",
+    "description": "Official Government of India e-Filing portal"
+  },
+  {
+    "url": "https://uidai.gov.in",
+    "domain": "uidai.gov.in",
+    "label": "BENIGN",
+    "category": "GOVT",
+    "targeted_entity": "UIDAI",
+    "description": "Official Unique Identification Authority of India portal"
+  },
+  {
+    "url": "https://www.google.co.in",
+    "domain": "google.co.in",
+    "label": "BENIGN",
+    "category": "TECH",
+    "targeted_entity": "Google LLC",
+    "description": "Official Google India search engine"
+  },
+  {
+    "url": "https://github.com",
+    "domain": "github.com",
+    "label": "BENIGN",
+    "category": "TECH",
+    "targeted_entity": "GitHub Inc",
+    "description": "Official GitHub code collaboration platform"
+  },
+  {
+    "url": "https://www.npci.org.in",
+    "domain": "npci.org.in",
+    "label": "BENIGN",
+    "category": "UPI",
+    "targeted_entity": "NPCI",
+    "description": "National Payments Corporation of India official website"
+  }
+]

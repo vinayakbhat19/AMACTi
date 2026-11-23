@@ -1,0 +1,46 @@
+import json
+from datetime import datetime
+from sqlalchemy import Column, String, Integer, Float, Text, Boolean, DateTime, JSON, ForeignKey
+from sqlalchemy.orm import relationship
+from backend.app.database import Base
+
+class InvestigationDB(Base):
+    __tablename__ = "investigations"
+
+    id = Column(String(64), primary_key=True, index=True)
+    target_url = Column(Text, nullable=False, index=True)
+    domain = Column(String(255), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    overall_verdict = Column(String(32), nullable=False)
+    risk_score = Column(Integer, nullable=False)
+    risk_tier = Column(String(32), nullable=False)
+    confidence = Column(Float, nullable=False)
+    summary = Column(Text, nullable=True)
+    targeted_brand = Column(String(128), nullable=True)
+    report_data = Column(JSON, nullable=False)
+
+    feedbacks = relationship("AnalystFeedbackDB", back_populates="investigation", cascade="all, delete-orphan")
+
+class AnalystFeedbackDB(Base):
+    __tablename__ = "analyst_feedbacks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    investigation_id = Column(String(64), ForeignKey("investigations.id"), nullable=False, index=True)
+    actual_verdict = Column(String(32), nullable=False)
+    analyst_notes = Column(Text, nullable=True)
+    is_false_positive = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    investigation = relationship("InvestigationDB", back_populates="feedbacks")
+
+class IndiaCtiDatasetDB(Base):
+    __tablename__ = "india_cti_dataset"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    url = Column(Text, nullable=False, index=True)
+    domain = Column(String(255), nullable=False)
+    label = Column(String(32), nullable=False)  # MALICIOUS / BENIGN
+    category = Column(String(64), nullable=False) # UPI, KYC, BANKING, GOVT, TECH, etc.
+    targeted_entity = Column(String(128), nullable=True)
+    features = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
