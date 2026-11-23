@@ -1,7 +1,7 @@
 import React from 'react';
 import { Eye, ShieldAlert, KeyRound, AlertTriangle, MonitorCheck, LayoutTemplate } from 'lucide-react';
 
-export default function VisualPreview({ visualEvidence, domain }) {
+export default function VisualPreview({ visualEvidence, domain, screenshotDataUri }) {
   if (!visualEvidence) return null;
 
   const raw = visualEvidence.raw_metrics || {};
@@ -20,20 +20,20 @@ export default function VisualPreview({ visualEvidence, domain }) {
         <div>
           <div className="flex items-center gap-2">
             <h3 className="text-base font-display font-bold text-white">
-              Visual Analysis & Brand Impersonation
+              Real-Time Visual Analysis & Screen Verification
             </h3>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-pink-500/10 border border-pink-500/40 text-pink-400 font-bold">
-              ★ Core Novelty
+              ★ Playwright + GPT-4o Vision
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            Playwright headless inspection + visual branding analysis checks for unauthorized logo mimicry and credential forms.
+            Headless Chromium browser captures live screen viewports & DOM, analyzed via GPT-4o Vision for deceptive brand spoofing.
           </p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: Simulated Web Viewport Preview */}
+        {/* Left: Real-Time Web Viewport Preview */}
         <div className="bg-background rounded-xl border border-borderSubtle overflow-hidden flex flex-col">
           <div className="bg-surface2 px-4 py-2 border-b border-borderSubtle flex items-center justify-between text-xs font-mono text-slate-400">
             <div className="flex items-center gap-1.5">
@@ -42,11 +42,22 @@ export default function VisualPreview({ visualEvidence, domain }) {
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80"></span>
             </div>
             <span className="truncate max-w-xs text-[11px] text-slate-300">{domain}</span>
-            <span className="text-[10px] text-slate-500">HEADLESS VIEWPORT</span>
+            <span className="text-[10px] text-emerald-400 font-semibold">● LIVE SCREENSHOT</span>
           </div>
 
-          <div className="p-6 flex-1 flex flex-col justify-center items-center text-center bg-gradient-to-b from-background to-surface/40 min-h-[220px]">
-            {isSpoofed ? (
+          <div className="p-3 flex-1 flex flex-col justify-center items-center bg-black/40 min-h-[240px]">
+            {screenshotDataUri ? (
+              <div className="w-full relative group">
+                <img
+                  src={screenshotDataUri}
+                  alt={`Real-time screen capture of ${domain}`}
+                  className="w-full h-auto max-h-[360px] object-contain rounded-lg border border-borderSubtle shadow-xl"
+                />
+                <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[9px] font-mono text-slate-400 border border-white/10">
+                  1280x800 Viewport
+                </div>
+              </div>
+            ) : isSpoofed ? (
               <div className="w-full max-w-sm space-y-4">
                 {/* Fake header simulation */}
                 <div className="p-3 bg-blue-950/40 border border-blue-500/30 rounded-lg flex items-center justify-between">

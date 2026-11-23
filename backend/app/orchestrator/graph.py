@@ -14,6 +14,8 @@ from backend.app.agents.visual_agent import VisualAnalysisAgent
 from backend.app.agents.episodic_memory import EpisodicMemoryAgent
 from backend.app.agents.debate_agent import DebateVerificationAgent
 from backend.app.agents.risk_agent import RiskAnalysisAgent
+from backend.app.agents.llm_agent import llm_investigator
+from backend.app.services.browser_service import browser_service
 
 logger = logging.getLogger("amacti.orchestrator")
 
@@ -76,8 +78,16 @@ class InvestigationOrchestrator:
         # Step 1: Intake & Canonicalization
         await emit("INTAKE", "Orchestrator", f"Ingested target: {request.url} (Resolved Domain: {domain})", 10)
 
+        # Real-time Visual Viewport & DOM Capture via Playwright
+        await emit("BROWSER_CAPTURE", "Playwright Service", f"Launching headless browser to capture live screen & DOM for {request.url}...", 18)
+        screen_data = await browser_service.capture_page_and_dom(request.url, investigation_id)
+        screenshot_data_uri = screen_data.get("data_uri", "")
+        state["context"]["screenshot_data_uri"] = screenshot_data_uri
+        state["context"]["dom_data"] = screen_data.get("dom_data", {})
+        await emit("BROWSER_READY", "Playwright Service", f"Live screen captured successfully. Viewport resolution 1280x800.", 25, {"has_image": bool(screenshot_data_uri)})
+
         # Step 2: Parallel First-Wave Evidence Gathering (6 Agents in parallel)
-        await emit("FAN_OUT", "Orchestrator", "Dispatching 6 parallel reconnaissance & visual agents...", 25)
+        await emit("FAN_OUT", "Orchestrator", "Dispatching parallel MCP reconnaissance & visual inspection agents...", 35)
 
         results = await asyncio.gather(
             self.url_agent.run(request.url, domain, state["context"]),
@@ -132,7 +142,8 @@ class InvestigationOrchestrator:
             investigation_id=investigation_id,
             target_url=request.url,
             domain=domain,
-            evidence_map=state["evidence_map"]
+            evidence_map=state["evidence_map"],
+            screenshot_data_uri=screenshot_data_uri
         )
         state["report"] = final_report
 

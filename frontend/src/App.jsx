@@ -191,6 +191,7 @@ export default function App() {
               <VisualPreview
                 visualEvidence={currentReport.agent_evidence?.visual_analysis}
                 domain={currentReport.domain}
+                screenshotDataUri={currentReport.screenshot_data_uri}
               />
               <MemoryGraphViewer threatGraph={currentReport.threat_graph} />
             </div>

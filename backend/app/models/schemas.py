@@ -67,6 +67,7 @@ class InvestigationReport(BaseModel):
     threat_graph: ThreatGraphData = ThreatGraphData()
     recommendations: List[str] = []
     stix_bundle: Optional[Dict[str, Any]] = None
+    screenshot_data_uri: Optional[str] = None
 
 class AnalystFeedbackCreate(BaseModel):
     investigation_id: str

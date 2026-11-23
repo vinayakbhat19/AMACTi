@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from backend.app.agents.base import BaseAgent
 from backend.app.models.schemas import (
     AgentEvidence, InvestigationReport, MitreTechnique, ThreatGraphData, DebateTurn
@@ -59,7 +59,8 @@ class RiskAnalysisAgent(BaseAgent):
         investigation_id: str,
         target_url: str,
         domain: str,
-        evidence_map: Dict[str, AgentEvidence]
+        evidence_map: Dict[str, AgentEvidence],
+        screenshot_data_uri: Optional[str] = None
     ) -> InvestigationReport:
         risk_ev = evidence_map.get("risk_analysis")
         risk_score = risk_ev.raw_metrics.get("risk_score_100", 50) if risk_ev else 50
@@ -151,5 +152,6 @@ class RiskAnalysisAgent(BaseAgent):
             debate_consensus=debate_consensus,
             threat_graph=threat_graph,
             recommendations=recommendations,
-            stix_bundle=stix_bundle
+            stix_bundle=stix_bundle,
+            screenshot_data_uri=screenshot_data_uri
         )
