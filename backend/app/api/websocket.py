@@ -5,6 +5,7 @@ from backend.app.models.schemas import InvestigationRequest
 from backend.app.orchestrator.graph import orchestrator
 from backend.app.database import SessionLocal
 from backend.app.models.db_models import InvestigationDB
+from backend.app.services.retention_service import prune_investigations_and_screenshots
 
 logger = logging.getLogger("amacti.websocket")
 ws_router = APIRouter()
@@ -48,6 +49,8 @@ async def websocket_investigate(websocket: WebSocket):
             )
             db.add(db_record)
             db.commit()
+            # Enforce rolling retention: keep only latest 15 scans & screenshots
+            prune_investigations_and_screenshots(db, max_keep=15)
         except Exception as db_err:
             logger.error(f"Failed to persist report via WS: {db_err}")
             db.rollback()

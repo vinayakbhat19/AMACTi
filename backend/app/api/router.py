@@ -10,6 +10,7 @@ from backend.app.models.schemas import (
 )
 from backend.app.models.db_models import InvestigationDB, AnalystFeedbackDB, IndiaCtiDatasetDB
 from backend.app.orchestrator.graph import orchestrator
+from backend.app.services.retention_service import prune_investigations_and_screenshots, MAX_RETENTION_LIMIT
 
 router = APIRouter()
 
@@ -50,13 +51,17 @@ async def investigate_url(request: InvestigationRequest, db: Session = Depends(g
         db.add(db_record)
         db.commit()
 
+        # Enforce rolling retention: keep only the latest 15 scans & screenshots (auto-prune older)
+        prune_investigations_and_screenshots(db, max_keep=MAX_RETENTION_LIMIT)
+
         return report
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Investigation failed: {str(e)}")
 
 @router.get("/investigations", response_model=List[Dict[str, Any]])
-def list_investigations(limit: int = 20, offset: int = 0, db: Session = Depends(get_db)):
+def list_investigations(limit: int = 15, offset: int = 0, db: Session = Depends(get_db)):
+    limit = min(limit, 15)
     records = db.query(InvestigationDB).order_by(InvestigationDB.created_at.desc()).offset(offset).limit(limit).all()
     results = []
     for r in records:
@@ -160,3 +165,47 @@ def taxii_collection_objects(collection_id: str, db: Session = Depends(get_db)):
     return {
         "objects": all_objects
     }
+
+# Model Gateway & Evaluation Monitoring Endpoints
+@router.get("/gateway/metrics")
+def get_gateway_metrics():
+    from backend.app.services.model_gateway import model_gateway
+    return model_gateway.get_monitoring_metrics()
+
+@router.post("/gateway/switch")
+def switch_gateway_mode(payload: Dict[str, str]):
+    from backend.app.services.model_gateway import model_gateway
+    mode = payload.get("mode", "auto")
+    try:
+        new_mode = model_gateway.set_mode(mode)
+        return {"status": "SUCCESS", "active_mode": new_mode, "gateway": model_gateway.get_monitoring_metrics()}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@router.get("/gateway/ollama/models")
+async def get_ollama_models():
+    from backend.app.services.model_gateway import model_gateway
+    models = await model_gateway.get_ollama_models()
+    return {"status": "SUCCESS", "models": models}
+
+@router.post("/gateway/gemini/key")
+def configure_gemini_key(payload: Dict[str, str]):
+    from backend.app.services.model_gateway import model_gateway
+    api_key = payload.get("api_key", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Gemini API key cannot be empty")
+    success = model_gateway.set_gemini_api_key(api_key)
+    return {"status": "SUCCESS", "message": "Gemini API Key saved and activated", "gemini_configured": True}
+
+@router.post("/gateway/tool-verify")
+async def verify_url_tools(payload: Dict[str, str]):
+    from backend.app.services.model_gateway import model_gateway
+    url = payload.get("url", "").strip()
+    domain = payload.get("domain", "").strip()
+    if not domain and url:
+        from urllib.parse import urlparse
+        domain = urlparse(url).netloc or url
+    verification = await model_gateway.execute_tool_calling_verification(url, domain)
+    return {"status": "SUCCESS", "verification": verification}
+
+

@@ -68,6 +68,9 @@ class InvestigationReport(BaseModel):
     recommendations: List[str] = []
     stix_bundle: Optional[Dict[str, Any]] = None
     screenshot_data_uri: Optional[str] = None
+    decision_matrix: Optional[Dict[str, Any]] = None
+    agent_findings: Optional[Dict[str, Any]] = None
+    dom_data: Optional[Dict[str, Any]] = None
 
 class AnalystFeedbackCreate(BaseModel):
     investigation_id: str

@@ -38,6 +38,10 @@ async def lifespan(app: FastAPI):
                 db.add(db_item)
             db.commit()
             logger.info(f"Pre-seeded {len(dataset)} records into India-CTI dataset table.")
+
+        # Enforce rolling retention limit on startup: keep only latest 15 scans & screenshots
+        from backend.app.services.retention_service import prune_investigations_and_screenshots
+        prune_investigations_and_screenshots(db, max_keep=15)
     except Exception as e:
         logger.warning(f"Could not pre-seed dataset: {e}")
         db.rollback()

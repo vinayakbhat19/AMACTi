@@ -12,9 +12,12 @@ class Settings(BaseSettings):
     PORT: int = 8000
     HOST: str = "0.0.0.0"
 
-    # LLM Configuration (Google Gemini)
+    # LLM Configuration (Google Gemini as Primary, Local LLM as Fallback)
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    LOCAL_LLM_URL: str = "http://127.0.0.1:11434/v1"
+    LOCAL_LLM_MODEL: str = "llama3.1:8b"
+    MODEL_GATEWAY_MODE: str = "auto"  # 'auto', 'gemini', 'local_llm', 'heuristic'
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_MODEL: str = "gpt-4o"
     VIRUSTOTAL_API_KEY: Optional[str] = None

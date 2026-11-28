@@ -44,5 +44,8 @@ neo4jdata/
 # Runtime screenshots
 backend/data/screenshots/*.png
 
+# Scratch & Temporary
+scratch/
+
 # Downloaded Skills
 .skills/

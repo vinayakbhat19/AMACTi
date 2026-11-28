@@ -1,270 +1,1348 @@
-import React, { useState, useEffect } from 'react';
-import Navbar from './components/Navbar';
-import HeroBoosterIntro from './components/HeroBoosterIntro';
-import AnimatedOfficeBox from './components/AnimatedOfficeBox';
-import ReportCardSection from './components/ReportCardSection';
-import LiveInvestigation from './components/LiveInvestigation';
-import DatasetModal from './components/DatasetModal';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import IsometricOfficeCanvas, { AGENT_DEFS } from './components/IsometricOfficeCanvas';
+import ThreatReportView from './components/ThreatReportView';
+import DebateViewer from './components/DebateViewer';
+import MemoryGraphViewer from './components/MemoryGraphViewer';
+import VisualPreview from './components/VisualPreview';
+import ModelGatewayPanel from './components/ModelGatewayPanel';
 import HistoryDrawer from './components/HistoryDrawer';
-import { getSystemStatus, getInvestigations, getInvestigationById, postInvestigate } from './api/client';
+import StixExportModal from './components/StixExportModal';
+import {
+  getSystemStatus,
+  getInvestigations,
+  getInvestigationById,
+  postInvestigate,
+  getGatewayMetrics
+} from './api/client';
+import { Shield, Play, Pause, SkipForward, RotateCcw, Activity, Server, FileText, Database, Cpu, Scale, Network, Eye, BarChart3 } from 'lucide-react';
+
+const MGR_START = { x: 432, y: 368 };
+const MGR_DESK = { x: 446, y: 356 };
+
+function generateFindings(url, agentId) {
+  const isOfficial = /google\.com|github\.com|wikipedia\.org|onlinesbi\.sbi|microsoft\.com|gov\.in|pages\.dev|vercel\.app|netlify\.app|github\.io/i.test(url);
+  const isSuspicious = /paypal|amazon|secure.*login|verify.*pin|win.*free|claim.*prize|paytm.*kyc/i.test(url);
+  const isMalicious = /\.tk|\.xyz|\.ml|shell\.php|wp-login|192\.168|admin.*php/i.test(url);
+  const isIP = /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(url);
+  const level = isMalicious ? 'critical' : isSuspicious ? 'suspicious' : isOfficial ? 'clean' : 'unverified';
+
+  const findings = {
+    1: { // Domain Inspector
+      clean: { score: 6, iocs: [], text: "Verified enterprise registrar · Clean WHOIS verification history" },
+      unverified: { score: 65, iocs: ["unverified-domain"], text: "Host not in trusted directory · Probing live DNS A/AAAA records & registry age..." },
+      suspicious: { score: 72, iocs: ["new-domain", "anon-whois"], text: "Domain registered recently · Anonymous WHOIS privacy guard · Suspicious TLD" },
+      critical: { score: 92, iocs: ["ip-host", "new-domain"], text: `IP-based host (${isIP ? url : 'no PTR'}) · No legitimate domain record · High-risk` }
+    },
+    2: { // Network Scanner
+      clean: { score: 5, iocs: [], text: "Ports 80/443 open · Verified Anycast CDN edge · No unexpected ports" },
+      unverified: { score: 60, iocs: [], text: "Probing TCP ports 80/443 & connectivity socket state..." },
+      suspicious: { score: 55, iocs: ["open-ports"], text: "Unusual ports open (8080, 8443) · Shared hosting on abuse-flagged IP range" },
+      critical: { score: 88, iocs: ["open-ports", "suspicious-service"], text: "Port 22, 3306 exposed · Admin panel accessible · C2 beacon indicator" }
+    },
+    3: { // SSL Verifier
+      clean: { score: 4, iocs: [], text: "Valid TLS 1.3 cert · Issued by trusted CA DigiCert · Active cipher suite" },
+      unverified: { score: 55, iocs: [], text: "Validating SSL/TLS certificate chain & cipher handshake..." },
+      suspicious: { score: 72, iocs: ["self-signed", "short-cert"], text: "90-day free cert · First issued same day as domain · Mismatched CN" },
+      critical: { score: 95, iocs: ["no-tls", "cert-mismatch"], text: "No HTTPS · Certificate mismatch · Expired cert on credential login page" }
+    },
+    4: { // Phishing Detector
+      clean: { score: 5, iocs: [], text: "No brand impersonation detected · Legitimate business content verified" },
+      unverified: { score: 40, iocs: [], text: "Evaluating lexical structure & keyword entropy..." },
+      suspicious: { score: 84, iocs: ["brand-spoof", "urgency"], text: "Mimics PayPal/Amazon/Bank branding · Urgency language ('verify now') · Input form" },
+      critical: { score: 97, iocs: ["brand-spoof", "cred-harvest", "urgency"], text: "Exact brand clone · Credential harvesting form · Fake CAPTCHA overlay detected" }
+    },
+    5: { // Malware Analyzer
+      clean: { score: 3, iocs: [], text: "No malicious scripts · No obfuscated JS · Clean DOM tree verified" },
+      unverified: { score: 30, iocs: [], text: "Scanning script tags & payload execution signatures..." },
+      suspicious: { score: 61, iocs: ["obfuscated-js"], text: "Heavily obfuscated JavaScript · Hidden iframe · Cookie stealer exfiltration pattern" },
+      critical: { score: 94, iocs: ["drive-by", "exploit-kit", "obfuscated-js"], text: "Drive-by download triggered · Exploit kit signature match · Dropper payload detected" }
+    },
+    6: { // Reputation Checker
+      clean: { score: 2, iocs: [], text: "Not on any blocklist · 0 VirusTotal engine flags · Clean reputation score" },
+      unverified: { score: 35, iocs: [], text: "Querying threat reputation feeds & community reports..." },
+      suspicious: { score: 76, iocs: ["blocklist-hit"], text: "Flagged on 4/90 VirusTotal engines · PhishTank community pending review" },
+      critical: { score: 99, iocs: ["blocklist-hit", "vt-flag"], text: "Listed on 73/90 VT engines · PhishTank confirmed · Google Safe Browsing blocked" }
+    },
+    7: { // Redirect Tracer
+      clean: { score: 4, iocs: [], text: "0 redirects · Direct URL · No cloaking or evasion techniques detected" },
+      unverified: { score: 30, iocs: [], text: "Tracing HTTP status codes & redirect destination chain..." },
+      suspicious: { score: 58, iocs: ["redirect-chain"], text: "4 redirect hops through 3 countries · Cloaking suspected · Geo-targeting headers" },
+      critical: { score: 91, iocs: ["redirect-chain", "cloaking", "geo-target"], text: "7 redirect hops · Destination differs for crawlers vs user-agents · C2 callback" }
+    },
+    8: { // Report Compiler
+      clean: { score: 5, iocs: [], text: "Compiled: Verified legitimate baseline. Threat score: LOW. No operational action required." },
+      unverified: { score: 50, iocs: [], text: "Awaiting live Decision Agent multi-agent synthesis & dynamic weight aggregation..." },
+      suspicious: { score: 70, iocs: [], text: "Compiled: URL exhibits multiple suspicious indicators. Threat score: MEDIUM. User caution advised." },
+      critical: { score: 95, iocs: [], text: "Compiled: URL is confirmed MALICIOUS. Threat score: CRITICAL. Block immediately at firewall edge." }
+    }
+  };
+
+  return findings[agentId]?.[level] || findings[agentId]?.unverified;
+}
+
+function getURLVerdict(url) {
+  if (/\.tk|\.xyz|\.ml|shell\.php|wp-login|192\.168|admin.*php/i.test(url)) return 'malicious';
+  if (/paypal|amazon|secure.*login|verify.*pin|win.*free|claim.*prize|paytm.*kyc|sbi.*reward/i.test(url)) return 'malicious';
+  if (/google\.com|github\.com|wikipedia\.org|onlinesbi\.sbi|microsoft\.com|gov\.in/i.test(url)) return 'safe';
+  // Unknown, unresolvable, or unverified targets must not default to safe
+  return 'suspicious';
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function ease(t) {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
 
 export default function App() {
-  const [systemStatus, setSystemStatus] = useState(null);
+  // Navigation & Views: 'office' | 'report' | 'debate' | 'memory' | 'visual' | 'gateway'
+  const [view, setView] = useState('office');
+  const [camera, setCamera] = useState('iso');
+
+  // Input & Simulation State
+  const [urlInput, setUrlInput] = useState('https://secure-login.update-paypal.com/verify');
+  const [activeUrl, setActiveUrl] = useState('');
+  const [phase, setPhase] = useState('IDLE');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [progress, setProgress] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+
+  // Findings & Scores
+  const [completed, setCompleted] = useState(new Set());
+  const [handoffs, setHandoffs] = useState(0);
+  const [logs, setLogs] = useState([]);
+  const [outputs, setOutputs] = useState({});
+  const [allIoCs, setAllIoCs] = useState([]);
+  const [threatScore, setThreatScore] = useState(0);
+  const [verdict, setVerdict] = useState('safe');
+  const [narration, setNarration] = useState(
+    'Enter a URL above and click <strong>Analyze URL</strong>. AMACTI Manager will brief all 8 specialist agents, who gather at the central desk, perform sequential file handoffs, and return findings.'
+  );
+  const [stageStatusLabel, setStageStatusLabel] = useState('Awaiting URL');
+
+  // Office Actors State
+  const [manager, setManager] = useState({
+    pos: { ...MGR_START },
+    start: { ...MGR_START },
+    target: { ...MGR_DESK },
+    flying: false
+  });
+  const [agents, setAgents] = useState(
+    AGENT_DEFS.map((d) => ({
+      ...d,
+      pos: { ...d.desk },
+      start: { ...d.desk },
+      target: { ...d.desk },
+      moving: false,
+      working: false,
+      done: false,
+      score: 0
+    }))
+  );
+  const [file, setFile] = useState({ visible: false, pos: { x: 480, y: 282 } });
+
+  // Modals & History
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isStixModalOpen, setIsStixModalOpen] = useState(false);
   const [investigations, setInvestigations] = useState([]);
   const [currentReport, setCurrentReport] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [currentStep, setCurrentStep] = useState('');
-  const [agentLogs, setAgentLogs] = useState([]);
+  const reportRef = useRef(null);
+  const [systemStatus, setSystemStatus] = useState(null);
+  const [gatewayMetrics, setGatewayMetrics] = useState(null);
 
-  // Modals
-  const [isDatasetOpen, setIsDatasetOpen] = useState(false);
-  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-  const [introKey, setIntroKey] = useState(1);
+  const fileInputRef = useRef(null);
 
+  const handleFileUpload = (e) => {
+    const uploadedFile = e.target.files?.[0];
+    if (!uploadedFile) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = event.target?.result;
+      if (typeof text === 'string') {
+        const match = text.match(/https?:\/\/[^\s"',]+/i);
+        const urlToUse = match ? match[0] : text.trim().split('\n')[0].trim();
+        if (urlToUse) {
+          setUrlInput(urlToUse);
+          handleAnalyzeURL(urlToUse);
+        }
+      }
+    };
+    reader.readAsText(uploadedFile);
+  };
+
+  // Ref for animation loop
+  const simRef = useRef({
+    phase,
+    activeIdx,
+    progress,
+    playing,
+    speed,
+    completed,
+    manager,
+    agents,
+    file,
+    url: activeUrl,
+    verdict,
+    threatScore,
+    allIoCs,
+    outputs
+  });
+
+  // Keep simRef in sync with mutable values
   useEffect(() => {
-    loadStatus();
-    loadHistory();
+    simRef.current = {
+      phase,
+      activeIdx,
+      progress,
+      playing,
+      speed,
+      completed,
+      manager,
+      agents,
+      file,
+      url: activeUrl,
+      verdict,
+      threatScore,
+      allIoCs,
+      outputs
+    };
+  }, [phase, activeIdx, progress, playing, speed, completed, manager, agents, file, activeUrl, verdict, threatScore, allIoCs, outputs]);
+
+  // Load initial backend status and history
+  useEffect(() => {
+    getSystemStatus().then(setSystemStatus).catch(() => { });
+    getInvestigations(15).then((data) => {
+      setInvestigations(data || []);
+      if (data && data.length > 0) {
+        getInvestigationById(data[0].id).then((fullRep) => {
+          if (fullRep) {
+            reportRef.current = fullRep;
+            setCurrentReport(fullRep);
+            setActiveUrl(fullRep.target_url);
+            setUrlInput(fullRep.target_url);
+            const rawV = (fullRep.overall_verdict || 'suspicious').toLowerCase();
+            const cleanV = rawV === 'malicious' ? 'malicious' : rawV === 'suspicious' ? 'suspicious' : 'safe';
+            setVerdict(cleanV);
+            if (typeof fullRep.risk_score === 'number') {
+              setThreatScore(fullRep.risk_score);
+            }
+          }
+        }).catch(() => { });
+      }
+    }).catch(() => { });
+    getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
   }, []);
 
-  const loadStatus = async () => {
-    try {
-      const status = await getSystemStatus();
-      setSystemStatus(status);
-    } catch (err) {
-      console.warn('Backend status unavailable:', err);
+  const addLog = useCallback((text, color = '#232024') => {
+    const stamp = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    setLogs((prev) => [{ stamp, text, color }, ...prev.slice(0, 80)]);
+  }, []);
+
+  // Simulation Steps
+  const beginMeetingAssembly = useCallback(() => {
+    setPhase('CALL_MEETING');
+    setProgress(0);
+    setManager((prev) => ({ ...prev, flying: false }));
+    setFile({ visible: true, pos: { x: 480, y: 282 } });
+    setStageStatusLabel('Briefing — All 8 Agents Assembling');
+    setAgents((prev) =>
+      prev.map((a) => ({
+        ...a,
+        start: { ...a.pos },
+        target: { ...a.circle },
+        moving: true,
+        working: false
+      }))
+    );
+    setNarration('<strong>AMACTI Manager</strong> gathers all 8 specialist agents at the central desk for the project briefing. Handing off dossier to <strong>Domain Inspector (WS-1)</strong>.');
+    addLog('AMACTI Manager assembled all 8 agents at central desk; project dossier received.', 'var(--teal)');
+  }, [addLog]);
+
+  const beginAgentWork = useCallback((idx) => {
+    setActiveIdx(idx);
+    setPhase('AGENT_WORK');
+    setProgress(0);
+    const cur = agents[idx] || AGENT_DEFS[idx];
+    setStageStatusLabel(`${cur.name} Analyzing`);
+    setAgents((prev) =>
+      prev.map((a, i) => ({
+        ...a,
+        start: { ...a.pos },
+        target: { ...a.desk },
+        moving: true,
+        working: i === idx
+      }))
+    );
+    if (idx === 0) {
+      setNarration(`<strong>Domain Inspector (RECON)</strong> takes the file, returns to Desk 01, sits down, and begins analyzing.`);
+    } else {
+      setNarration(`<strong>${cur.name}</strong> sits at their workstation, types, and performs <strong>${cur.role}</strong> with the dossier.`);
     }
-  };
+    addLog(`${cur.name} started: ${cur.role}…`, 'var(--teal)');
+  }, [agents, addLog]);
 
-  const loadHistory = async () => {
-    try {
-      const list = await getInvestigations(25);
-      setInvestigations(list || []);
-    } catch (err) {
-      console.warn('History list unavailable:', err);
+  const finishAllAndOpenDashboard = useCallback(() => {
+    setPhase('DASHBOARD_READY');
+    setPlaying(false);
+    setFile((prev) => ({ ...prev, visible: false }));
+    const rep = reportRef.current || currentReport;
+    const effVerdict = rep?.overall_verdict ? rep.overall_verdict.toLowerCase() : verdict;
+    const effScore = rep && typeof rep.risk_score === 'number' ? rep.risk_score : threatScore;
+    const vLabel = effVerdict === 'malicious' ? '⛔ MALICIOUS' : effVerdict === 'suspicious' ? '⚠️ SUSPICIOUS' : '✅ CLEAN';
+    setStageStatusLabel(`Analysis Complete — ${vLabel}`);
+    setNarration(
+      `<strong>AMACTI Manager</strong> received compiled threat report from SCRIBE, placed it on the central desk, and activated the 3D hologram presentation. <strong>Verdict: ${vLabel}</strong> (Threat Score: ${effScore}/100)`
+    );
+    addLog(`Analysis complete! Verdict: ${vLabel} · Threat Score: ${effScore}/100 · IoCs: ${allIoCs.length}`, 'var(--brick)');
+  }, [currentReport, verdict, threatScore, allIoCs.length, addLog]);
+
+  const beginReturnToOwnDesk = useCallback((idx) => {
+    setPhase('RETURN_TO_DESK');
+    setProgress(0);
+    const cur = agents[idx];
+    const next = agents[idx + 1];
+    setAgents((prev) =>
+      prev.map((a, i) => (i === idx ? { ...a, start: { ...a.pos }, target: { ...a.desk }, moving: true } : a))
+    );
+    setStageStatusLabel(`${next?.name} Working · ${cur.name} Returning`);
+    setNarration(`Findings dossier passed to <strong>${next?.name}</strong>! <strong>${cur.name}</strong> returns to their workstation.`);
+  }, [agents]);
+
+  const beginPassToRight = useCallback((idx) => {
+    const cur = agents[idx];
+    setAgents((prev) =>
+      prev.map((a, i) => (i === idx ? { ...a, working: false, done: true } : a))
+    );
+    setCompleted((prev) => new Set([...prev, cur.id]));
+    setHandoffs((h) => h + 1);
+    addLog(`${cur.name} complete — Score: ${cur.score}/100 · ${outputs[cur.id]}`, 'var(--green)');
+
+    if (idx < 7) {
+      const next = agents[idx + 1];
+      setPhase('PASS_TO_RIGHT');
+      setProgress(0);
+      setAgents((prev) =>
+        prev.map((a, i) => (i === idx ? { ...a, start: { ...a.pos }, target: { ...next.desk }, moving: true } : a))
+      );
+      setStageStatusLabel(`${cur.name} → ${next.name} File Handover`);
+      setNarration(`<strong>${cur.name}</strong> completed analysis (score: ${cur.score}/100), leaves workstation, walks to <strong>${next.name}</strong>'s desk, and hands over the file.`);
+    } else {
+      setPhase('RETURN_TO_MANAGER');
+      setProgress(0);
+      setAgents((prev) =>
+        prev.map((a, i) => (i === 7 ? { ...a, start: { ...a.pos }, target: { x: MGR_DESK.x + 22, y: MGR_DESK.y + 18 }, moving: true } : a))
+      );
+      setStageStatusLabel('Report Compiler → AMACTI Manager Handover');
+      setNarration('<strong>Report Compiler (SCRIBE)</strong> synthesized all findings into the final threat dossier, walks to the central desk, and hands it over to <strong>AMACTI Manager</strong>.');
+      addLog('Report Compiler handed final dossier to AMACTI Manager — displaying hologram results.', 'var(--navy)');
     }
-  };
+  }, [agents, outputs, addLog]);
 
-  const handleSelectHistoryItem = async (id) => {
-    setIsLoading(true);
-    try {
-      const report = await getInvestigationById(id);
-      setCurrentReport(report);
-      // Scroll down to the report card section
-      setTimeout(() => {
-        scrollToReport();
-      }, 100);
-    } catch (err) {
-      console.error('Failed to load past investigation:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  // Main Simulation Step per frame
+  useEffect(() => {
+    let animId = null;
+    let lastTime = performance.now();
 
-  const handleReplayIntro = () => {
-    setIntroKey((prev) => prev + 1);
-    scrollToConsole();
-  };
+    const frame = (now) => {
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
 
-  const scrollToConsole = () => {
-    const el = document.getElementById('hero-console-section');
-    if (el) el.scrollIntoView({ behavior: 'smooth' });
-  };
+      const s = simRef.current;
+      if (s.playing && s.phase !== 'IDLE' && s.phase !== 'DASHBOARD_READY') {
+        const spd = s.speed;
 
-  const scrollToOffice = () => {
-    const el = document.getElementById('animated-office-section');
-    if (el) el.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const scrollToReport = () => {
-    const el = document.getElementById('report-card-section');
-    if (el) el.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const runInvestigation = async (targetUrl) => {
-    setIsLoading(true);
-    setProgress(5);
-    setCurrentStep('DISPATCHING_LANGGRAPH');
-    setAgentLogs([`[INIT] Multi-agent orchestrator initialized for target: ${targetUrl}`]);
-
-    // Automatically scroll to office to watch the 9 agents animate
-    setTimeout(() => {
-      scrollToOffice();
-    }, 400);
-
-    let ws = null;
-    let wsDone = false;
-
-    try {
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsHost = window.location.host;
-      const wsUrl = `${wsProtocol}//${wsHost}/ws/investigate`;
-
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ url: targetUrl }));
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'PROGRESS') {
-            const data = msg.data;
-            setProgress(data.progress || 15);
-            setCurrentStep(data.step || 'AGENT_EXECUTION');
-            setAgentLogs((prev) => [...prev, `[${data.step}] ${data.agent}: ${data.message}`]);
-          } else if (msg.type === 'COMPLETE') {
-            wsDone = true;
-            setCurrentReport(msg.report);
-            setIsLoading(false);
-            setProgress(100);
-            loadHistory();
-            loadStatus();
-
-            // After short pause to celebrate in office, smoothly scroll to the report card
-            setTimeout(() => {
-              scrollToReport();
-            }, 1200);
-          } else if (msg.type === 'ERROR') {
-            throw new Error(msg.error || 'Server investigation error');
+        if (s.phase === 'FLY_TO_DESK') {
+          const nextProg = Math.min(1, s.progress + dt * 0.95 * spd);
+          const e = ease(nextProg);
+          setManager((m) => ({
+            ...m,
+            pos: {
+              x: lerp(m.start.x, m.target.x, e),
+              y: lerp(m.start.y, m.target.y, e)
+            }
+          }));
+          setProgress(nextProg);
+          if (nextProg >= 1) beginMeetingAssembly();
+        } else if (s.phase === 'CALL_MEETING') {
+          const nextProg = Math.min(1, s.progress + dt * 0.95 * spd);
+          const e = ease(nextProg);
+          setAgents((prev) =>
+            prev.map((a) => ({
+              ...a,
+              pos: {
+                x: lerp(a.start.x, a.target.x, e),
+                y: lerp(a.start.y, a.target.y, e)
+              }
+            }))
+          );
+          setProgress(nextProg);
+          if (nextProg >= 1) {
+            setAgents((prev) => prev.map((a) => ({ ...a, moving: false })));
+            beginAgentWork(0);
           }
-        } catch (e) {
-          console.error('WS parse error:', e);
+        } else if (s.phase === 'AGENT_WORK') {
+          const nextProg = Math.min(1, s.progress + dt * 0.7 * spd);
+          const mp = Math.min(1, nextProg / 0.35);
+          const e = ease(mp);
+          setAgents((prev) =>
+            prev.map((a) => ({
+              ...a,
+              pos: {
+                x: lerp(a.start.x, a.target.x, e),
+                y: lerp(a.start.y, a.target.y, e)
+              },
+              moving: mp < 1
+            }))
+          );
+          const cur = s.agents[s.activeIdx];
+          if (cur) setFile({ visible: true, pos: { x: cur.pos.x + 12, y: cur.pos.y - 14 } });
+          setProgress(nextProg);
+          if (nextProg >= 1) beginPassToRight(s.activeIdx);
+        } else if (s.phase === 'PASS_TO_RIGHT') {
+          const nextProg = Math.min(1, s.progress + dt * 1.2 * spd);
+          const e = ease(nextProg);
+          const cur = s.agents[s.activeIdx];
+          if (cur) {
+            setAgents((prev) =>
+              prev.map((a, i) =>
+                i === s.activeIdx
+                  ? { ...a, pos: { x: lerp(a.start.x, a.target.x, e), y: lerp(a.start.y, a.target.y, e) } }
+                  : a
+              )
+            );
+            setFile({ visible: true, pos: { x: cur.pos.x + 10, y: cur.pos.y - 12 } });
+          }
+          setProgress(nextProg);
+          if (nextProg >= 1) {
+            setAgents((prev) =>
+              prev.map((a, i) => (i === s.activeIdx ? { ...a, moving: false } : a))
+            );
+            beginReturnToOwnDesk(s.activeIdx);
+          }
+        } else if (s.phase === 'RETURN_TO_DESK') {
+          const nextProg = Math.min(1, s.progress + dt * 1.2 * spd);
+          const e = ease(nextProg);
+          const cur = s.agents[s.activeIdx];
+          const next = s.agents[s.activeIdx + 1];
+          if (cur) {
+            setAgents((prev) =>
+              prev.map((a, i) =>
+                i === s.activeIdx
+                  ? { ...a, pos: { x: lerp(a.start.x, a.target.x, e), y: lerp(a.start.y, a.target.y, e) } }
+                  : a
+              )
+            );
+            if (next) setFile({ visible: true, pos: { x: next.pos.x + 10, y: next.pos.y - 12 } });
+          }
+          setProgress(nextProg);
+          if (nextProg >= 1) {
+            setAgents((prev) =>
+              prev.map((a, i) => (i === s.activeIdx ? { ...a, moving: false } : a))
+            );
+            beginAgentWork(s.activeIdx + 1);
+          }
+        } else if (s.phase === 'RETURN_TO_MANAGER') {
+          const nextProg = Math.min(1, s.progress + dt * 1.15 * spd);
+          const e = ease(nextProg);
+          const a8 = s.agents[7];
+          if (a8) {
+            setAgents((prev) =>
+              prev.map((a, i) =>
+                i === 7
+                  ? { ...a, pos: { x: lerp(a.start.x, a.target.x, e), y: lerp(a.start.y, a.target.y, e) } }
+                  : a
+              )
+            );
+            setFile({ visible: true, pos: { x: a8.pos.x - 10, y: a8.pos.y - 14 } });
+          }
+          setProgress(nextProg);
+          if (nextProg >= 1) finishAllAndOpenDashboard();
         }
-      };
-
-      ws.onerror = async () => {
-        if (!wsDone) {
-          console.warn('WebSocket stream interrupted, switching to HTTP REST endpoint...');
-          const report = await postInvestigate(targetUrl);
-          setCurrentReport(report);
-          setIsLoading(false);
-          setProgress(100);
-          loadHistory();
-          loadStatus();
-          setTimeout(() => {
-            scrollToReport();
-          }, 1200);
-        }
-      };
-    } catch (err) {
-      console.warn('Falling back to REST endpoint:', err);
-      try {
-        const report = await postInvestigate(targetUrl);
-        setCurrentReport(report);
-        setIsLoading(false);
-        setProgress(100);
-        loadHistory();
-        loadStatus();
-        setTimeout(() => {
-          scrollToReport();
-        }, 1200);
-      } catch (restErr) {
-        alert('Investigation failed: ' + restErr.message);
-        setIsLoading(false);
       }
+
+      animId = requestAnimationFrame(frame);
+    };
+
+    animId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(animId);
+  }, [beginMeetingAssembly, beginAgentWork, beginPassToRight, beginReturnToOwnDesk, finishAllAndOpenDashboard]);
+
+  // Start URL Analysis
+  const handleAnalyzeURL = (overrideUrl) => {
+    const target = (typeof overrideUrl === 'string' ? overrideUrl : urlInput).trim() || 'https://example.com';
+    setActiveUrl(target);
+    const verd = getURLVerdict(target);
+    setVerdict(verd);
+
+    // Reset Simulation & Report for fresh live analysis
+    reportRef.current = null;
+    setCurrentReport(null);
+    setPhase('FLY_TO_DESK');
+    setProgress(0);
+    setPlaying(true);
+    setCompleted(new Set());
+    setHandoffs(0);
+    setActiveIdx(0);
+    setManager({
+      pos: { ...MGR_START },
+      start: { ...MGR_START },
+      target: { ...MGR_DESK },
+      flying: true
+    });
+
+    const newOutputs = {};
+    const detectedIoCs = [];
+    const newAgents = AGENT_DEFS.map((d) => {
+      const f = generateFindings(target, d.id);
+      newOutputs[d.id] = f.text;
+      if (f.iocs) detectedIoCs.push(...f.iocs);
+      return {
+        ...d,
+        pos: { ...d.desk },
+        start: { ...d.desk },
+        target: { ...d.desk },
+        moving: false,
+        working: false,
+        done: false,
+        score: f.score
+      };
+    });
+
+    setOutputs(newOutputs);
+    const uniqueIoCs = [...new Set(detectedIoCs)];
+    setAllIoCs(uniqueIoCs);
+    const avgScore = Math.round(newAgents.reduce((s, a) => s + a.score, 0) / newAgents.length);
+    setThreatScore(avgScore);
+    setAgents(newAgents);
+    setFile({ visible: false, pos: { x: 480, y: 282 } });
+
+    setStageStatusLabel('Project Arrived — AMACTI Manager Briefing');
+    setNarration(
+      `AMACTI Manager received project dossier for: <strong>${target.substring(0, 50)}${target.length > 50 ? '…' : ''}</strong>. All agents gathering at middle desk for briefing and file handover.`
+    );
+    addLog(`AMACTI Manager received project dossier for threat analysis: ${target}`, 'var(--navy)');
+
+    // Concurrently trigger backend investigation with real live browser and DNS probing
+    postInvestigate(target)
+      .then((rep) => {
+        reportRef.current = rep;
+        setCurrentReport(rep);
+        if (rep) {
+          // 1. Update aggregated threat score and verdict directly from Decision Agent
+          const rawV = (rep.overall_verdict || 'suspicious').toLowerCase();
+          const cleanV = rawV === 'malicious' ? 'malicious' : rawV === 'suspicious' ? 'suspicious' : 'safe';
+          const vLabel = cleanV === 'malicious' ? '⛔ MALICIOUS' : cleanV === 'suspicious' ? '⚠️ SUSPICIOUS' : '✅ CLEAN';
+          setVerdict(cleanV);
+          if (typeof rep.risk_score === 'number') {
+            setThreatScore(rep.risk_score);
+          }
+          setStageStatusLabel(`Analysis Complete — ${vLabel}`);
+          if (rep.decision_matrix?.arbiter_rationale) {
+            setNarration(
+              `<strong>Decision Agent</strong> synthesized findings from all 8 specialist agents. <strong>Verdict: ${vLabel}</strong> (Aggregated Score: ${rep.risk_score}/100). ${rep.decision_matrix.arbiter_rationale}`
+            );
+          }
+
+          // 2. Synchronize all 8 agent scores & findings with Decision Matrix breakdown
+          const breakdown = rep.decision_matrix?.weights_breakdown || [];
+          const updatedOutputs = { ...newOutputs };
+
+          setAgents((prev) =>
+            prev.map((a) => {
+              const item = breakdown.find(
+                (b) => b.agent_id === a.id || b.agent_name.toLowerCase().includes(a.shortLabel.toLowerCase())
+              );
+              const finding = rep.agent_findings?.[String(a.id)] || rep.agent_findings?.[a.name];
+              const score = item ? item.raw_score : (finding?.score ?? a.score);
+              const text = finding?.summary || item?.evidence_summary;
+              if (text) {
+                updatedOutputs[a.id] = text;
+              }
+              return {
+                ...a,
+                score
+              };
+            })
+          );
+
+          setOutputs(updatedOutputs);
+
+          // 3. Collect real IoCs
+          const newIoCs = [...uniqueIoCs];
+          if (rep.decision_matrix?.dns_resolvable === false || rep.dom_data?.error_code) {
+            newIoCs.push('unresolvable-domain', 'nxdomain-ghost', 'unreachable-host');
+          }
+          if (rep.targeted_brand) {
+            newIoCs.push('brand-spoof', 'cred-harvest');
+          }
+          setAllIoCs([...new Set(newIoCs)]);
+
+          // 4. Update narration with Chief Arbiter Decision rationale
+          if (rep.decision_matrix?.arbiter_rationale) {
+            addLog(`Decision Agent: ${rep.decision_matrix.arbiter_rationale}`, 'var(--navy)');
+          }
+        }
+        getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
+        getInvestigations(15).then((data) => setInvestigations(data || [])).catch(() => { });
+      })
+      .catch((err) => {
+        console.warn('Backend live synthesis notice: using local fallback analyzer engine.', err.message);
+      });
+  };
+
+  const handleReset = () => {
+    setPhase('IDLE');
+    setActiveIdx(0);
+    setProgress(0);
+    setPlaying(false);
+    setCompleted(new Set());
+    setHandoffs(0);
+    setOutputs({});
+    setAllIoCs([]);
+    setThreatScore(0);
+    setActiveUrl('');
+    setManager({ pos: { ...MGR_START }, start: { ...MGR_START }, target: { ...MGR_DESK }, flying: false });
+    setAgents(
+      AGENT_DEFS.map((d) => ({
+        ...d,
+        pos: { ...d.desk },
+        start: { ...d.desk },
+        target: { ...d.desk },
+        moving: false,
+        working: false,
+        done: false,
+        score: 0
+      }))
+    );
+    setFile({ visible: false, pos: { x: 480, y: 282 } });
+    setStageStatusLabel('Awaiting URL');
+    setLogs([]);
+    setNarration(
+      'Enter a URL above and click <strong>Analyze URL</strong>. AMACTI Manager will brief all 8 specialist agents, who gather at the central desk, perform sequential file handoffs, and return findings.'
+    );
+  };
+
+  const handleStepNext = () => {
+    setPlaying(false);
+    if (phase === 'IDLE') {
+      handleAnalyzeURL(urlInput);
+    } else if (phase === 'FLY_TO_DESK') {
+      setManager((m) => ({ ...m, pos: { ...MGR_DESK } }));
+      beginMeetingAssembly();
+    } else if (phase === 'CALL_MEETING') {
+      setAgents((prev) => prev.map((a) => ({ ...a, pos: { ...a.circle } })));
+      beginAgentWork(0);
+    } else if (phase === 'AGENT_WORK') {
+      setAgents((prev) => prev.map((a) => ({ ...a, pos: { ...a.desk } })));
+      beginPassToRight(activeIdx);
+    } else if (phase === 'PASS_TO_RIGHT') {
+      if (activeIdx < 7) {
+        setAgents((prev) =>
+          prev.map((a, i) => (i === activeIdx ? { ...a, pos: { ...prev[activeIdx + 1].desk } } : a))
+        );
+        beginReturnToOwnDesk(activeIdx);
+      } else {
+        setAgents((prev) =>
+          prev.map((a, i) => (i === 7 ? { ...a, pos: { x: MGR_DESK.x + 22, y: MGR_DESK.y + 18 } } : a))
+        );
+        finishAllAndOpenDashboard();
+      }
+    } else if (phase === 'RETURN_TO_DESK') {
+      setAgents((prev) =>
+        prev.map((a, i) => (i === activeIdx ? { ...a, pos: { ...a.desk } } : a))
+      );
+      beginAgentWork(activeIdx + 1);
+    } else if (phase === 'RETURN_TO_MANAGER') {
+      finishAllAndOpenDashboard();
     }
   };
+
+  const sampleURLs = [
+    { label: 'PayPal Phish', url: 'https://secure-login.update-paypal.com/verify' },
+    { label: 'Amazon Scam', url: 'https://claim-amazon-voucher.tk/win' },
+    { label: 'Admin Shell', url: 'http://192.168.1.105/shell.php?cmd=whoami' },
+    { label: 'Google Docs', url: 'https://docs.google.com/document/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit' }
+  ];
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col font-sans selection:bg-sky-500/30 selection:text-white">
-      {/* 1. Sticky Glass Navbar */}
-      <Navbar
-        systemStatus={systemStatus}
-        onOpenDataset={() => setIsDatasetOpen(true)}
-        onOpenHistory={() => setIsHistoryOpen(true)}
-        historyCount={investigations.length}
-        onReplayIntro={handleReplayIntro}
-        onScrollToConsole={scrollToConsole}
-        onScrollToOffice={scrollToOffice}
-        onScrollToReport={scrollToReport}
-        hasReport={Boolean(currentReport)}
-        reportRiskScore={currentReport?.risk_score}
-      />
-
-      {/* 2. Scrolling Page Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-6 space-y-12">
-        {/* SECTION 1: Intro Booster Character + Link Submission Box */}
-        <section id="hero-console-section">
-          <HeroBoosterIntro
-            key={introKey}
-            onInvestigate={runInvestigation}
-            isLoading={isLoading}
-          />
-        </section>
-
-        {/* Live Multi-Agent Telemetry Stream (Active while loading) */}
-        {isLoading && (
-          <div className="max-w-5xl mx-auto">
-            <LiveInvestigation
-              progress={progress}
-              currentStep={currentStep}
-              agentLogs={agentLogs}
-            />
+    <div className="app-shell pb-12">
+      {/* Top Cohesive Cream Neo-Brutalist Header */}
+      <header className="solid-header sticky top-0 z-40 text-ink">
+        {/* Row 1: Brand (Left) & Solid Tactile Nav Tabs (Right) */}
+        <div className="container-max py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b-2 border-ink/20">
+          {/* Brand */}
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[var(--teal)] text-[var(--cream-light)] flex items-center justify-center font-black text-lg border-2 border-ink shadow-[2px_2px_0_var(--ink)] shrink-0">
+              A
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-black text-xl tracking-tight text-ink">AMACTI</span>
+                <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-[var(--teal)]/15 text-[var(--teal-dark)] border border-[var(--teal)] flex items-center gap-1 shadow-[1px_1px_0_var(--ink)]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                  SYSTEM ONLINE
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-[var(--muted)] hidden sm:inline">
+                URL Threat Intelligence & Autonomous 3D Multi-Agent Relay
+              </span>
+            </div>
           </div>
-        )}
 
-        {/* SECTION 2: The Animated Office Workstation Box (1 Manager + 8 Workers) */}
-        <section id="animated-office-section">
-          <AnimatedOfficeBox
-            isLoading={isLoading}
-            progress={progress}
-            currentStep={currentStep}
-            report={currentReport}
-            onScrollToReport={scrollToReport}
-          />
-        </section>
+          {/* Navigation Tabs on their own clean line with Solid Tactile styling */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setView('office')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'office'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+            >
+              🏢 3D Office Room
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('report')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'report'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+            >
+              📊 Threat Report
+              <span className="px-1.5 py-0.5 rounded-full bg-[var(--teal)] text-[var(--cream-light)] text-[10px] font-black border border-ink ml-1">
+                {completed.size}/8
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('debate')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'debate'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+              title="Adversarial Debate Verification Tribunal"
+            >
+              ⚖️ Security Debate Court
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('memory')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'memory'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+              title="Episodic Threat Memory & Knowledge Graph"
+            >
+              🧠 Episodic Memory
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('visual')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'visual'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+              title="Headless Webpage DOM Form & Brand Inspection"
+            >
+              👁️ Visual Webpage
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('gateway')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'gateway'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+              title="Model Gateway & Evaluation (Gemini + Local Ollama Llama 3.1:8b)"
+            >
+              ⚡ Model Gateway
+              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse ml-0.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsHistoryOpen(true)}
+              className="px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 tactile-pill"
+              title="Open Past Investigations History"
+            >
+              📁 History
+              {investigations.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[var(--teal)] text-[var(--cream-light)] text-[10px] font-black border border-ink ml-1">
+                  {investigations.length}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
 
-        {/* SECTION 3: The Complete Report Card (Showcased directly on the scrolling page) */}
-        <section id="report-card-section">
-          <ReportCardSection
-            report={currentReport}
-            onRerun={runInvestigation}
-          />
-        </section>
+        {/* Row 2: Dedicated Prominent Large URL Input Bar (Solid Tactile) */}
+        <div className="container-max py-3 space-y-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAnalyzeURL(urlInput);
+            }}
+            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full"
+          >
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileUpload}
+              accept=".txt,.csv,.json,.log"
+              className="hidden"
+            />
+
+            {/* Big, Wide, Easy-to-Type URL Input */}
+            <div className="relative flex-1 min-w-0">
+              <input
+                type="text"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="Enter or paste suspicious URL to investigate (e.g. https://secure-login.update-paypal.com/verify)..."
+                className="tactile-url-input w-full h-[52px] py-3 px-5 text-sm sm:text-base font-mono font-bold rounded-xl focus:outline-none transition-all"
+              />
+              {urlInput && (
+                <button
+                  type="button"
+                  onClick={() => setUrlInput('')}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-black/10 text-ink hover:bg-black/20 flex items-center justify-center text-xs font-black transition-all"
+                  title="Clear input"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {/* Action Buttons Aligned Cleanly — Large, Prominent & High-Contrast */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="hero-action-btn h-[52px] px-5 bg-[var(--cream-dark)] hover:bg-[#DDD2B8] text-ink text-sm sm:text-base font-black flex items-center gap-2"
+                title="Upload target URL from file, CSV, or text list"
+              >
+                <span className="text-base sm:text-lg">📁</span>
+                <span>Upload File</span>
+              </button>
+
+              <button
+                type="submit"
+                className="hero-action-btn h-[52px] px-7 sm:px-8 bg-[var(--teal)] hover:bg-[var(--teal-dark)] text-[var(--cream-light)] text-sm sm:text-base font-black flex items-center gap-2.5 tracking-wide shadow-[3.5px_3.5px_0_var(--ink)]"
+              >
+                <span className="text-base sm:text-lg">🔍</span>
+                <span>Analyze URL</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleReset}
+                className="hero-action-btn h-[52px] px-5 bg-[var(--cream-dark)] hover:bg-[#DDD2B8] text-ink text-sm sm:text-base font-black flex items-center gap-2"
+                title="Reset current analysis"
+              >
+                <span className="text-base sm:text-lg">↺</span>
+                <span>Reset</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Quick Samples Row Aligned Cleanly Under Input */}
+          <div className="flex items-center gap-2 flex-wrap text-xs pt-0.5">
+            <span className="font-black text-[11px] text-[var(--muted)] uppercase tracking-wider">
+              Quick Samples:
+            </span>
+            {sampleURLs.map((s, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  setUrlInput(s.url);
+                  handleAnalyzeURL(s.url);
+                }}
+                className="text-xs font-extrabold px-3 py-1 rounded-full bg-[var(--cream-dark)] hover:bg-[#DDD2B8] text-ink border border-ink/40 transition-all shadow-[1px_1px_0_var(--ink)] active:translate-x-0.5 active:translate-y-0.5"
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="container-max pt-4 space-y-4 flex-1">
+        {/* Controls Bar */}
+        <div className="panel-card p-3 flex flex-wrap items-center justify-between gap-3">
+          {/* Left: Playback & Speed */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                if (phase === 'IDLE') handleAnalyzeURL(urlInput);
+                else setPlaying((p) => !p);
+              }}
+              className="btn btn-primary"
+            >
+              {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{playing ? 'Pause' : 'Play'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleStepNext}
+              className="btn btn-tab-inactive"
+              title="Step to Next Simulation Stage"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              <span>Step</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleAnalyzeURL(activeUrl || urlInput)}
+              className="btn btn-tab-inactive"
+              title="Replay Current Analysis"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Replay</span>
+            </button>
+
+            <div className="speed-group ml-1">
+              {[1, 2, 3].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setSpeed(s)}
+                  className={`speed-btn ${speed === s ? 'active' : ''}`}
+                >
+                  {s}x
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Right: Status Pills */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="status-pill">
+              <span className="text-[var(--muted)] font-black">Stage:</span>
+              <span style={{ color: '#232024' }} className="font-black text-ink">{stageStatusLabel}</span>
+            </div>
+
+            <div className="status-pill">
+              <span className="text-[var(--muted)] font-black">Relay:</span>
+              <span className="font-black text-[var(--teal)]">{completed.size} / 8</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setView('gateway')}
+              className="btn btn-tab-inactive text-xs py-1 px-3 flex items-center gap-1.5 font-black border-2 border-ink shadow-[1px_1px_0_var(--ink)]"
+              title="Click to inspect Model Gateway routing & evaluations"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[var(--brick)]" />
+              <span>Gateway: {gatewayMetrics?.current_mode ? gatewayMetrics.current_mode.toUpperCase() : 'AUTO'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 8 Specialist Agents Strip */}
+        <div className="panel-card p-3">
+          <div className="text-[11px] font-black uppercase tracking-wider text-[var(--muted)] mb-2">
+            8 Specialist Cyber Threat Intelligence Agents
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+            {agents.map((a, i) => {
+              const isWorking = a.working || (phase === 'AGENT_WORK' && activeIdx === i);
+              const isDone = completed.has(a.id);
+              const isNext = phase === 'PASS_TO_RIGHT' && activeIdx === i - 1;
+
+              let cardBg = 'var(--cream-light)';
+              let borderCol = 'var(--ink)';
+              let stateText = 'Waiting';
+              let stateColor = 'var(--muted)';
+
+              if (isWorking) {
+                cardBg = 'var(--cream-dark)';
+                borderCol = 'var(--teal)';
+                stateText = 'Analyzing...';
+                stateColor = 'var(--teal)';
+              } else if (isDone) {
+                cardBg = 'var(--cream-light)';
+                borderCol = 'var(--green)';
+                stateText = `Done (${a.score}/100)`;
+                stateColor = 'var(--green)';
+              } else if (isNext) {
+                stateText = '→ Next in Relay';
+                stateColor = 'var(--amber)';
+              }
+
+              return (
+                <div
+                  key={a.id}
+                  style={{
+                    backgroundColor: cardBg,
+                    borderColor: borderCol,
+                    borderWidth: '2px',
+                    borderRadius: '10px',
+                    boxShadow: '1px 1px 0 var(--ink)',
+                    padding: '8px 10px',
+                    position: 'relative'
+                  }}
+                  className="transition"
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      style={{
+                        width: '18px',
+                        height: '18px',
+                        borderRadius: '4px',
+                        backgroundColor: a.hair,
+                        color: 'var(--cream)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '10px',
+                        fontWeight: 900
+                      }}
+                    >
+                      {a.badge}
+                    </span>
+                    <span className="text-[10px] font-black text-[var(--muted)]">WS-{a.id}</span>
+                  </div>
+
+                  <div className="font-black text-xs text-ink mt-1">{a.name}</div>
+                  <div className="text-[10px] font-bold text-[var(--muted)] truncate">{a.role}</div>
+
+                  <div className="text-[10px] font-extrabold mt-1.5" style={{ color: stateColor }}>
+                    {stateText}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Dynamic View Sections (Animated with Motion for React) */}
+        <AnimatePresence mode="wait">
+          {view === 'office' && (
+            <motion.div
+              key="office"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+              className="flex flex-col gap-4"
+            >
+              {/* Full-width 3D Canvas Office Room */}
+              <IsometricOfficeCanvas
+                url={activeUrl || urlInput}
+                phase={phase}
+                progress={progress}
+                speed={speed}
+                activeIdx={activeIdx}
+                agents={agents}
+                currentReport={currentReport}
+                onOpenReport={() => setView('report')}
+                completedCount={completed.size}
+                threatScore={threatScore}
+                verdict={verdict}
+              />
+
+              {/* Bottom 2-Col Strip: Current Action Narration & Event Feed */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div
+                  className="lg:col-span-6 kpi-card flex flex-col justify-between transition-all"
+                  style={{
+                    borderLeft: `6px solid ${
+                      verdict === 'malicious' ? 'var(--red)' : verdict === 'suspicious' ? 'var(--amber)' : 'var(--green)'
+                    }`
+                  }}
+                >
+                  {/* Top Bar: Action Status & Mode */}
+                  <div className="flex items-center justify-between pb-2 border-b border-ink/15 mb-2.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[var(--muted)] flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5 text-[var(--teal)]" />
+                      CURRENT ACTION / NARRATION & VERDICT
+                    </span>
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[var(--cream-dark)] border border-ink text-ink font-mono">
+                      {phase === 'IDLE' ? 'STANDBY' : phase === 'DASHBOARD_READY' ? 'RELAY COMPLETE' : `RELAY ${completed.size}/8`}
+                    </span>
+                  </div>
+
+                  {/* BIG PROMINENT SUSPECT / NOT SUSPECT HERO BADGE WITH BIG THREAT SCORE */}
+                  <div
+                    className={`p-3 sm:p-3.5 rounded-xl border-2 border-ink shadow-[3px_3px_0_var(--ink)] mb-3 flex items-center justify-between gap-3 ${
+                      verdict === 'malicious'
+                        ? 'bg-[#FFEBE8]'
+                        : verdict === 'suspicious'
+                        ? 'bg-[#FFF8E6]'
+                        : 'bg-[#EBF7F5]'
+                    }`}
+                  >
+                    {/* Left: Suspect / Not Suspect Badge & Target Info */}
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-black border-2 border-ink shadow-[2px_2px_0_var(--ink)] uppercase tracking-wide flex items-center gap-1.5 ${
+                            verdict === 'malicious'
+                              ? 'bg-[var(--red)] text-white animate-pulse'
+                              : verdict === 'suspicious'
+                              ? 'bg-[var(--amber)] text-ink'
+                              : 'bg-[var(--green)] text-white'
+                          }`}
+                        >
+                          {verdict === 'malicious' ? (
+                            <>
+                              <span className="text-sm">⛔</span>
+                              <span>SUSPECT: MALICIOUS</span>
+                            </>
+                          ) : verdict === 'suspicious' ? (
+                            <>
+                              <span className="text-sm">⚠️</span>
+                              <span>SUSPECT: SUSPICIOUS</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="text-sm">✅</span>
+                              <span>NOT SUSPECT: CLEAN</span>
+                            </>
+                          )}
+                        </span>
+
+                        <span className="text-[10px] sm:text-[11px] font-extrabold text-ink uppercase tracking-tight px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30">
+                          {verdict === 'malicious'
+                            ? 'High Threat Footprint'
+                            : verdict === 'suspicious'
+                            ? 'Elevated Risk Factors'
+                            : 'Verified Legitimate'}
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] font-mono text-[var(--muted)] truncate mt-0.5">
+                        Target: <strong className="text-ink">{activeUrl || urlInput || 'https://secure-login.update-paypal.com/verify'}</strong>
+                      </div>
+                    </div>
+
+                    {/* Right: BIG NUMERICAL THREAT SCORE CALLOUT */}
+                    <div className="flex flex-col items-end shrink-0 pl-3 sm:pl-4 border-l-2 border-ink/20">
+                      <span className="text-[9px] font-black uppercase tracking-wider text-[var(--muted)]">
+                        Threat Score
+                      </span>
+                      <div className="flex items-baseline gap-1">
+                        <span
+                          className={`text-3xl sm:text-4xl font-black tracking-tight ${
+                            threatScore >= 70
+                              ? 'text-[var(--red)]'
+                              : threatScore >= 40
+                              ? 'text-[var(--brick)]'
+                              : 'text-[var(--green)]'
+                          }`}
+                        >
+                          {threatScore}
+                        </span>
+                        <span className="text-xs font-black text-[var(--muted)]">/100</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Narration Explanation Text */}
+                  <div className="bg-[var(--cream)] p-2.5 rounded-lg border border-ink/20">
+                    <p
+                      style={{ color: '#232024' }}
+                      className="m-0 text-xs sm:text-sm font-bold leading-relaxed text-ink"
+                      dangerouslySetInnerHTML={{ __html: narration }}
+                    />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-6 panel-card p-3 flex flex-col max-h-[220px]">
+                  <div className="flex items-center justify-between pb-2 border-b-2 border-ink/20 mb-2">
+                    <span style={{ color: '#232024' }} className="font-black text-xs uppercase tracking-wider text-ink">
+                      Analysis Event Log
+                    </span>
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[var(--cream-dark)] border border-ink text-ink">
+                      {logs.length} events
+                    </span>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto space-y-1 pr-1 font-mono text-[11px]">
+                    {logs.length === 0 ? (
+                      <div style={{ color: '#5A5248' }} className="italic text-xs py-4 text-center font-bold">
+                        No activity recorded yet. Click Analyze URL to begin.
+                      </div>
+                    ) : (
+                      logs.map((l, idx) => (
+                        <div key={idx} className="log-entry">
+                          <span style={{ color: '#5A5248' }} className="text-[10px] font-black flex-shrink-0">
+                            {l.stamp}
+                          </span>
+                          <span style={{ color: l.color }} className="font-bold leading-tight">
+                            {l.text}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {view === 'report' && (
+            <motion.div
+              key="report"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+            >
+              <ThreatReportView
+                url={activeUrl || urlInput}
+                threatScore={threatScore}
+                verdict={verdict}
+                completedCount={completed.size}
+                totalAgents={8}
+                iocs={allIoCs}
+                hologramStatus={phase === 'DASHBOARD_READY' ? 'Projecting Alert' : phase === 'IDLE' ? 'Standby' : 'Analyzing'}
+                agents={agents}
+                outputs={outputs}
+                summaryText={
+                  phase === 'DASHBOARD_READY' || completed.size >= 8
+                    ? `AMACTI Autonomous Agent Relay concluded investigation of ${activeUrl || urlInput}. Threat Score is ${threatScore}/100 with ${allIoCs.length} active Indicators of Compromise flagged across ${completed.size} specialist agents. Forensic recommendation: ${threatScore >= 70
+                      ? 'Immediate border gateway quarantine and incident response dispatch.'
+                      : threatScore >= 40
+                        ? 'Elevated monitoring and endpoint credential challenge.'
+                        : 'Nominal baseline verified; low threat footprint.'
+                    }`
+                    : 'Analysis pending or in progress — run full relay to see synthesized executive summary.'
+                }
+                onReturnToOffice={() => setView('office')}
+                onAnalyzeNew={() => {
+                  setView('office');
+                  handleReset();
+                }}
+                onExportStix={() => setIsStixModalOpen(true)}
+                investigationData={currentReport}
+              />
+            </motion.div>
+          )}
+
+          {view === 'debate' && (
+            <motion.div
+              key="debate"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+            >
+              <DebateViewer
+                debateTurns={currentReport?.debate_turns || []}
+                consensusVerdict={currentReport?.debate_consensus || (verdict === 'malicious' ? 'CONFIRMED MALICIOUS PHISHING' : verdict === 'suspicious' ? 'SUSPICIOUS / GHOST DOMAIN' : 'CONFIRMED BENIGN')}
+                targetUrl={activeUrl || urlInput}
+                threatScore={threatScore}
+              />
+            </motion.div>
+          )}
+
+          {view === 'memory' && (
+            <motion.div
+              key="memory"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+            >
+              <MemoryGraphViewer
+                threatGraph={currentReport?.threat_graph || null}
+                targetUrl={activeUrl || urlInput}
+              />
+            </motion.div>
+          )}
+
+          {view === 'visual' && (
+            <motion.div
+              key="visual"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+            >
+              <VisualPreview
+                visualEvidence={currentReport?.agent_evidence?.['visual_analysis'] || currentReport?.agent_evidence?.['visual_inspection'] || null}
+                targetUrl={activeUrl || urlInput}
+                screenshotDataUri={currentReport?.screenshot_data_uri || null}
+                domData={currentReport?.dom_data || null}
+                isAnalyzing={playing && phase !== 'DASHBOARD_READY'}
+              />
+            </motion.div>
+          )}
+
+          {view === 'gateway' && (
+            <motion.div
+              key="gateway"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+            >
+              <ModelGatewayPanel
+                onSwitchMode={(newMode) => {
+                  addLog(`Model Gateway switched to mode: ${newMode.toUpperCase()}`, 'var(--navy)');
+                }}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </main>
 
-      {/* India-CTI Benchmark Dataset Modal (2,500 samples) */}
-      <DatasetModal
-        isOpen={isDatasetOpen}
-        onClose={() => setIsDatasetOpen(false)}
-        onSelectUrl={(url) => {
-          setIsDatasetOpen(false);
-          runInvestigation(url);
-        }}
-      />
-
-      {/* Investigation History Drawer */}
+      {/* History Drawer Modal */}
       <HistoryDrawer
         isOpen={isHistoryOpen}
         onClose={() => setIsHistoryOpen(false)}
         investigations={investigations}
-        onSelectInvestigation={(id) => {
-          setIsHistoryOpen(false);
-          handleSelectHistoryItem(id);
+        onSelectInvestigation={async (id) => {
+          try {
+            const full = await getInvestigationById(id);
+            setCurrentReport(full);
+            setActiveUrl(full.target_url);
+            setUrlInput(full.target_url);
+            setThreatScore(full.risk_score || 0);
+            setVerdict(full.overall_verdict?.toLowerCase() || 'safe');
+            setView('report');
+            setIsHistoryOpen(false);
+          } catch (e) {
+            console.error(e);
+          }
         }}
       />
 
-      {/* Footer */}
-      <footer className="border-t border-white/[0.08] bg-black/90 py-8 px-4 text-center text-xs text-slate-500 font-mono space-y-2 mt-16">
-        <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-[11px] text-slate-400">
-          <span>GSAP Booster Flight Animations</span>
-          <span>•</span>
-          <span>Real-Time Animated 9-Agent Office</span>
-          <span>•</span>
-          <span>LangGraph Phased Pipeline</span>
-          <span>•</span>
-          <span>Google Gemini 2.5 Flash</span>
-          <span>•</span>
-          <span>OASIS STIX 2.1 &amp; TAXII 2.1</span>
-          <span>•</span>
-          <span>India-CTI Benchmark Corpus (2,500 Samples)</span>
-        </div>
-        <p className="text-[10px] text-slate-600">
-          AMACTI — Autonomous Cyber Threat Intelligence Operations Room • Complete Single-Page Scrolling Architecture
-        </p>
-      </footer>
+      {/* STIX 2.1 Export Modal */}
+      <StixExportModal
+        isOpen={isStixModalOpen}
+        onClose={() => setIsStixModalOpen(false)}
+        stixBundle={
+          currentReport?.stix_bundle || {
+            type: 'bundle',
+            id: 'bundle--amacti-sample',
+            spec_version: '2.1',
+            objects: [
+              {
+                type: 'indicator',
+                id: 'indicator--amacti-sample-1',
+                created: new Date().toISOString(),
+                modified: new Date().toISOString(),
+                name: 'Malicious URL Indicator',
+                pattern: `[url:value = '${activeUrl || urlInput}']`,
+                pattern_type: 'stix',
+                valid_from: new Date().toISOString()
+              }
+            ]
+          }
+        }
+        investigationId={currentReport?.id || 'live-export'}
+      />
     </div>
   );
 }

@@ -83,12 +83,27 @@ class DomainIntelAgent(BaseAgent):
             "icicibank.com", "github.com", "microsoft.com", "gov.in", "nic.in"
         ])
 
+        # Check if domain resolves in DNS
+        import socket
+        dns_failed = False
+        try:
+            socket.getaddrinfo(clean_domain.split(':')[0], None, proto=socket.IPPROTO_TCP)
+        except Exception:
+            dns_failed = True
+
         if is_known_benign:
             domain_age_days = 4250
             registrar = "MarkMonitor Inc. / National Informatics Centre"
             country = "IN"
             findings.append("Verified enterprise infrastructure with long-standing operational history (>10 years).")
             risk_points = max(0.0, risk_points - 0.7)
+        elif dns_failed:
+            domain_age_days = 0
+            registrar = "UNREGISTERED / NO DNS (NXDOMAIN)"
+            country = "UNKNOWN"
+            findings.append(f"Domain '{clean_domain}' failed DNS lookup (NXDOMAIN). It does not have active registry delegations.")
+            findings.append("High-risk ghost domain: Non-existent hostname used in dead lure links or typo baiting.")
+            risk_points += 0.60
         else:
             # Check domain indicators
             has_phish_words = any(w in clean_domain for w in ["kyc", "verify", "update", "login", "reward", "refund", "claim"])

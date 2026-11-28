@@ -19,7 +19,7 @@ export async function postInvestigate(url, tags = []) {
   return res.json();
 }
 
-export async function getInvestigations(limit = 20) {
+export async function getInvestigations(limit = 15) {
   const res = await fetch(`${API_BASE}/investigations?limit=${limit}`);
   if (!res.ok) throw new Error('Failed to fetch past investigations');
   return res.json();
@@ -51,3 +51,46 @@ export async function getBenchmarkDataset() {
   if (!res.ok) throw new Error('Failed to fetch dataset');
   return res.json();
 }
+
+export async function getGatewayMetrics() {
+  const res = await fetch(`${API_BASE}/gateway/metrics`);
+  if (!res.ok) throw new Error('Failed to fetch gateway metrics');
+  return res.json();
+}
+
+export async function switchGatewayMode(mode) {
+  const res = await fetch(`${API_BASE}/gateway/switch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode })
+  });
+  if (!res.ok) throw new Error('Failed to switch gateway mode');
+  return res.json();
+}
+
+export async function getOllamaModels() {
+  const res = await fetch(`${API_BASE}/gateway/ollama/models`);
+  if (!res.ok) throw new Error('Failed to fetch Ollama models');
+  return res.json();
+}
+
+export async function saveGeminiKey(apiKey) {
+  const res = await fetch(`${API_BASE}/gateway/gemini/key`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: apiKey })
+  });
+  if (!res.ok) throw new Error('Failed to save Gemini API key');
+  return res.json();
+}
+
+export async function verifyUrlTools(url, domain = '') {
+  const res = await fetch(`${API_BASE}/gateway/tool-verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, domain })
+  });
+  if (!res.ok) throw new Error('Failed to execute tool verification');
+  return res.json();
+}
+

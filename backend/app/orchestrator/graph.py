@@ -16,6 +16,7 @@ from backend.app.agents.debate_agent import DebateVerificationAgent
 from backend.app.agents.risk_agent import RiskAnalysisAgent
 from backend.app.agents.llm_agent import llm_investigator
 from backend.app.services.browser_service import browser_service
+from backend.app.services.model_gateway import model_gateway
 
 logger = logging.getLogger("amacti.orchestrator")
 
@@ -135,6 +136,13 @@ class InvestigationOrchestrator:
         state["context"]["evidence_map"]["debate_verification"] = deb_evidence.model_dump()
         await emit("DEBATE_RESULT", deb_evidence.agent_name, f"Arbiter consensus reached: {deb_evidence.verdict}", 88, deb_evidence.model_dump())
 
+        # Model Gateway Evaluation (Gemini Primary -> Local LLM Fallback)
+        try:
+            gateway_eval = await model_gateway.analyze_threat(request.url, domain, state["context"]["evidence_map"])
+            state["context"]["model_gateway_eval"] = gateway_eval
+        except Exception as e:
+            logger.debug(f"Gateway evaluation notice: {e}")
+
         # Step 5: Risk Correlation & ML Classifier
         await emit("SYNTHESIS", "Risk Analysis Agent", "Running XGBoost feature evaluation and formulating final SOC report...", 94)
         risk_evidence = await self.risk_agent.run(request.url, domain, state["context"])
@@ -148,6 +156,7 @@ class InvestigationOrchestrator:
             evidence_map=state["evidence_map"],
             screenshot_data_uri=screenshot_data_uri
         )
+        final_report.dom_data = state["context"].get("dom_data", {})
         state["report"] = final_report
 
         await emit("COMPLETE", "Orchestrator", f"Investigation complete. Overall Verdict: {final_report.overall_verdict} ({final_report.risk_score}/100)", 100, final_report.model_dump())

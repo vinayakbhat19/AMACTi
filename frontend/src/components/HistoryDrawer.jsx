@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Clock, ExternalLink, ArrowRight, Search, ShieldAlert, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { X, Clock, ArrowRight, Search, ShieldAlert, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 export default function HistoryDrawer({ isOpen, onClose, investigations, onSelectInvestigation }) {
   if (!isOpen) return null;
@@ -18,55 +18,65 @@ export default function HistoryDrawer({ isOpen, onClose, investigations, onSelec
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-md animate-fade-in">
-      <div className="bg-surface/95 border-l border-borderSubtle w-full max-w-md h-full shadow-2xl flex flex-col backdrop-blur-xl">
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm animate-fade-in">
+      <div className="w-full max-w-md h-full bg-[var(--cream)] border-l-4 border-ink shadow-[-8px_0_0_rgba(35,32,36,0.3)] flex flex-col z-50">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-borderSubtle flex items-center justify-between">
+        <div className="p-4 border-b-2 border-ink bg-[var(--cream-dark)] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-purple-500/10 border border-purple-500/30 text-purple-400">
+            <div className="w-9 h-9 rounded-lg bg-[var(--navy)] text-[var(--cream)] flex items-center justify-center font-black text-sm border-2 border-ink shadow-[2px_2px_0_var(--ink)]">
               <Clock className="w-4 h-4" />
             </div>
             <div>
-              <span className="font-display font-bold text-white text-base tracking-tight block">
+              <span className="font-black text-ink text-base tracking-tight block">
                 Investigation History
               </span>
-              <span className="text-[10px] font-mono text-slate-400">
-                {investigations?.length || 0} recorded threat audits
+              <span className="text-[11px] font-bold text-[var(--muted)]">
+                Showing latest {investigations?.length || 0}/15 scans (Rolling Memory Cache)
               </span>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-surface2 transition"
+            className="w-8 h-8 rounded-lg border-2 border-ink bg-[var(--cream-light)] text-ink flex items-center justify-center font-black hover:bg-[var(--brick)] hover:text-white transition shadow-[1px_1px_0_var(--ink)] active:translate-x-0.5 active:translate-y-0.5"
+            title="Close Drawer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Search */}
-        <div className="p-3 border-b border-borderSubtle bg-surface2/50">
+        <div className="p-3 border-b-2 border-ink bg-[var(--cream)]">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter by domain, brand, or verdict..."
-              className="w-full pl-9 pr-3 py-1.5 bg-background rounded-lg border border-surfaceBorder text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500/60"
+              placeholder="Search domain, brand, or verdict..."
+              className="w-full pl-9 pr-3 py-2 bg-[var(--cream-light)] text-ink rounded-lg border-2 border-ink text-xs font-bold placeholder-[var(--muted)] shadow-[2px_2px_0_var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--teal)]"
             />
           </div>
         </div>
 
         {/* List */}
-        <div className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-2.5">
+        <div className="p-3 overflow-y-auto flex-1 space-y-3 bg-[var(--cream)]">
           {filtered.length === 0 ? (
-            <div className="text-center py-12 text-xs font-mono text-slate-500">
-              {query ? 'No matching investigations found.' : 'No investigations recorded yet.'}
+            <div className="text-center py-12 text-xs font-bold text-[var(--muted)] bg-[var(--cream-light)] rounded-xl border-2 border-dashed border-ink p-6">
+              {query ? 'No matching investigations found.' : 'No investigations recorded yet in database.'}
             </div>
           ) : (
             filtered.map((inv) => {
               const isMal = inv.overall_verdict === 'MALICIOUS';
               const isSusp = inv.overall_verdict === 'SUSPICIOUS';
+
+              const verdictBadgeBg = isMal
+                ? 'var(--red)'
+                : isSusp
+                ? 'var(--amber)'
+                : 'var(--green)';
+
+              const verdictTextColor = isSusp ? 'var(--ink)' : 'var(--cream)';
 
               return (
                 <div
@@ -75,21 +85,20 @@ export default function HistoryDrawer({ isOpen, onClose, investigations, onSelec
                     onSelectInvestigation(inv.id);
                     onClose();
                   }}
-                  className="p-3.5 bg-background/90 rounded-xl border border-surfaceBorder hover:border-sky-500/50 cursor-pointer transition-all duration-150 space-y-2 group shadow-sm hover:shadow-glow-cyan/20"
+                  className="kpi-card p-3 cursor-pointer hover:bg-[var(--cream-dark)] transition-all duration-150 space-y-2 group shadow-[2px_2px_0_var(--ink)] hover:shadow-[3px_3px_0_var(--ink)] active:translate-x-0.5 active:translate-y-0.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span
-                      className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-md uppercase border ${
-                        isMal
-                          ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-                          : isSusp
-                          ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                          : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                      }`}
+                      style={{
+                        backgroundColor: verdictBadgeBg,
+                        color: verdictTextColor,
+                        borderColor: 'var(--ink)'
+                      }}
+                      className="text-[10px] font-black px-2 py-0.5 rounded-full uppercase border shadow-[1px_1px_0_var(--ink)]"
                     >
-                      {inv.overall_verdict} • {inv.risk_score}/100
+                      {inv.overall_verdict || 'ANALYZED'} • {inv.risk_score}/100
                     </span>
-                    <span className="text-[10px] font-mono text-slate-500">
+                    <span className="text-[11px] font-bold text-[var(--muted)] font-mono">
                       {new Date(inv.created_at || Date.now()).toLocaleDateString([], {
                         month: 'short',
                         day: 'numeric'
@@ -101,21 +110,21 @@ export default function HistoryDrawer({ isOpen, onClose, investigations, onSelec
                     </span>
                   </div>
 
-                  <div className="font-mono text-xs text-white truncate font-medium group-hover:text-sky-400 transition-colors">
-                    {inv.domain}
+                  <div className="font-mono text-xs font-black text-ink truncate group-hover:text-[var(--teal)] transition-colors">
+                    {inv.target_url || inv.domain}
                   </div>
 
-                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 border-t border-borderSubtle/60">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[var(--muted)] pt-1.5 border-t border-[var(--ink)]/20">
                     {inv.targeted_brand ? (
-                      <span className="text-purple-300">
-                        Target: <strong className="text-white">{inv.targeted_brand}</strong>
+                      <span className="text-[var(--brick)]">
+                        Brand: <strong className="text-ink">{inv.targeted_brand}</strong>
                       </span>
                     ) : (
-                      <span className="text-slate-500">Direct Infrastructure</span>
+                      <span className="text-[var(--muted)]">Web Infrastructure</span>
                     )}
-                    <span className="flex items-center gap-1 text-slate-500 group-hover:text-sky-400 transition-colors">
-                      <span>View</span>
-                      <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+                    <span className="flex items-center gap-1 text-[var(--teal)] font-extrabold group-hover:translate-x-1 transition-transform">
+                      <span>Inspect Report</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
                 </div>
