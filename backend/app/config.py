@@ -32,8 +32,28 @@ class Settings(BaseSettings):
     NEO4J_USER: str = "neo4j"
     NEO4J_PASSWORD: str = "amacti123"
 
-    # Browser automation
+    # Browser automation & live public internet tool flags
+    # Default False for safety & offline tests; enable in .env for live isolated captures & RDAP/DoH lookups
     ENABLE_PLAYWRIGHT: bool = False
+    PLAYWRIGHT_ISOLATED_SANDBOX_ENABLED: bool = False
+    PLAYWRIGHT_ISOLATED_WORKER_SUBPROCESS: bool = True
+    ENABLE_LIVE_INTERNET_TOOLS: bool = False
     HEADLESS_BROWSER: bool = True
+
+    # Authentication for REST and WebSocket endpoints (fail-closed when unset)
+    AMACTI_API_TOKEN: Optional[str] = None
+    AMACTI_ADMIN_TOKEN: Optional[str] = None
+    AMACTI_AUTH_TOKENS: Optional[str] = None  # Comma-separated token:user_id:role entries
+
+    # CORS and rate limiting
+    CORS_ALLOWED_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    RATE_LIMIT_API_PER_MIN: int = 60
+    RATE_LIMIT_INVESTIGATE_PER_MIN: int = 10
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+
+    # Orchestrator concurrency & deadlines
+    MAX_CONCURRENT_WORKERS: int = 4
+    TOOL_TIMEOUT_SECONDS: float = 15.0
+    INVESTIGATION_TIMEOUT_SECONDS: float = 45.0
 
 settings = Settings()

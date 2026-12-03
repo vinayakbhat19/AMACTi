@@ -1,5 +1,22 @@
-import React, { useState } from 'react';
-import { Eye, ShieldAlert, KeyRound, AlertTriangle, Sparkles, Lock, CheckCircle2, Monitor, ExternalLink, RefreshCw } from 'lucide-react';
+import React from 'react';
+import { Eye, Sparkles, Lock, Monitor, ImageOff } from 'lucide-react';
+import { ProvenanceBadge } from '../utils/provenance';
+
+function extractDisplayHost(domain, targetUrl) {
+  if (typeof domain === 'string' && domain.trim()) return domain.trim();
+  if (typeof targetUrl !== 'string' || !targetUrl.trim()) return 'No target specified';
+  const stripped = targetUrl.trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  return stripped.split(/[/?#]/)[0] || 'No target specified';
+}
+
+function isSafeImageUri(uri) {
+  if (typeof uri !== 'string') return false;
+  const trimmed = uri.trim();
+  return (
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) ||
+    /^\/api\/[A-Za-z0-9_./-]+$/.test(trimmed)
+  );
+}
 
 export default function VisualPreview({
   visualEvidence = null,
@@ -8,50 +25,75 @@ export default function VisualPreview({
   targetUrl = '',
   screenshotDataUri = null,
   domData = null,
-  isAnalyzing = false
+  browserStreamState = null,
+  isAnalyzing = false,
+  demoMode = false,
+  isFixture = false
 }) {
   const effectiveEvidence = visualEvidence || evidence;
-  const activeDomain = domain || (targetUrl ? targetUrl.replace(/^https?:\/\//i, '').split('/')[0] : 'secure-login.update-paypal.com');
-  const normalizedTargetUrl = targetUrl ? (targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`) : `https://${activeDomain}`;
-  
-  // Default to snapshot mode: authentic 1:1 headless Chromium render
-  const [viewMode, setViewMode] = useState('snapshot');
-  const [iframeKey, setIframeKey] = useState(0);
+  const raw = effectiveEvidence?.raw_metrics || null;
+  const displayDomain = extractDisplayHost(domain, targetUrl);
+  const effectiveUriRaw = screenshotDataUri || browserStreamState?.screenshotDataUri || null;
+  const safeScreenshotUri = isSafeImageUri(effectiveUriRaw) ? effectiveUriRaw.trim() : null;
+  const effectiveDomData = domData || (browserStreamState && browserStreamState.status !== 'idle' ? {
+    load_status: browserStreamState.loadStatus,
+    capture_mode: browserStreamState.captureMode,
+    captured_at: browserStreamState.capturedAt,
+    source_ref: browserStreamState.sourceRef,
+    error_code: browserStreamState.errorCode,
+    error_message: browserStreamState.errorMessage,
+    title: browserStreamState.title,
+  } : null);
+  const captureMode = effectiveDomData?.capture_mode || raw?.capture_mode || null;
+  const captureStatusLabel = String(
+    effectiveDomData?.load_status ||
+    raw?.load_status ||
+    (browserStreamState?.status === 'running' ? 'PENDING' : (safeScreenshotUri ? 'SUCCESS' : 'UNAVAILABLE'))
+  ).toUpperCase();
+  const capturedAtDisplay = effectiveDomData?.captured_at || raw?.captured_at || effectiveEvidence?.collected_at || null;
+  const linkedEvidenceId = effectiveEvidence?.evidence_id || browserStreamState?.evidenceId || null;
+  const isReplayCapture = captureMode === 'replay' || captureStatusLabel === 'REPLAY';
+  const isFixtureCapture = Boolean(
+    isFixture || demoMode || captureMode === 'fixture' || effectiveEvidence?.provenance === 'Simulated'
+  );
 
-  React.useEffect(() => {
-    if (screenshotDataUri) {
-      setViewMode('snapshot');
-    }
-  }, [screenshotDataUri]);
-  
-  const isFailed = domData?.load_status === 'FAILED' || effectiveEvidence?.raw_metrics?.detected_brand === 'None (Unreachable Host)';
-  const errorCode = domData?.error_code || 'DNS_PROBE_FINISHED_NXDOMAIN';
+  const isFailed =
+    effectiveDomData?.load_status === 'FAILED' ||
+    effectiveDomData?.load_status === 'TIMEOUT' ||
+    effectiveDomData?.load_status === 'BLOCKED' ||
+    raw?.detected_brand === 'None (Unreachable Host)';
+  const errorCode = effectiveDomData?.error_code || null;
+  const sitePresence = raw?.site_presence || (errorCode === 'DNS_PROBE_FINISHED_NXDOMAIN' ? 'DOMAIN_NOT_PRESENT' : null);
+  const isDomainNotPresent = sitePresence === 'DOMAIN_NOT_PRESENT' || errorCode === 'DNS_PROBE_FINISHED_NXDOMAIN';
+  const isPlaceholderSite = sitePresence === 'PLACEHOLDER_COMING_SOON' || Boolean(raw?.placeholder_detected);
 
-  const isOfficial = /google\.com|github\.com|wikipedia\.org|onlinesbi\.sbi|microsoft\.com|gov\.in/i.test(activeDomain);
-  const isPhishTarget = !isOfficial && (activeDomain.includes('paypal') || activeDomain.includes('amazon') || activeDomain.includes('sbi') || activeDomain.includes('paytm') || activeDomain.includes('login') || activeDomain.includes('verify'));
-  const detectedBrandName = activeDomain.includes('paypal') ? 'PayPal Inc' : activeDomain.includes('amazon') ? 'Amazon Inc' : activeDomain.includes('sbi') ? 'State Bank of India' : null;
+  const visualScore =
+    effectiveEvidence && typeof effectiveEvidence.risk_score === 'number'
+      ? Math.round(effectiveEvidence.risk_score * 100)
+      : null;
 
-  const raw = effectiveEvidence?.raw_metrics || {
-    domain_brand_match: isOfficial ? true : isPhishTarget ? false : !isFailed,
-    detected_brand: isFailed ? 'Unreachable Ghost Domain' : (detectedBrandName || (isOfficial ? 'Official Enterprise' : 'Unverified Web Application')),
-    has_credential_form: isPhishTarget,
-    harvesting_fields: isPhishTarget ? ['login_email', 'login_password', 'verification_pin'] : [],
-    visual_urgency_detected: isPhishTarget
-  };
+  const hasVisualEvidence = Boolean(effectiveEvidence || effectiveDomData);
+  const hasBrandData = Boolean(raw?.detected_brand || effectiveDomData?.title || isFailed);
+  const hasFormData = Boolean(
+    raw && typeof raw.has_credential_form === 'boolean'
+  ) || Boolean(effectiveDomData && (typeof effectiveDomData.has_login_fields === 'boolean' || Array.isArray(effectiveDomData.inputs)));
+  const hasUrgencyData = Boolean(raw && typeof raw.visual_urgency_detected === 'boolean');
 
-  const visualScore = effectiveEvidence
-    ? Math.round((effectiveEvidence.risk_score || 0) * 100)
-    : (isFailed ? 85 : isPhishTarget ? 94 : isOfficial ? 4 : 50);
-
-  const isClean = visualScore < 40 && !isFailed && !isPhishTarget;
-  const isSpoofed = !isClean && (isFailed || isPhishTarget || !raw.domain_brand_match);
-  const brand = isFailed ? 'None (Host Unreachable)' : (raw.detected_brand || domData?.title || (detectedBrandName || 'Verified Web Application'));
-  const hasCredForm = !isFailed && Boolean(raw.has_credential_form || domData?.has_login_fields || isPhishTarget);
-  const harvestingFields = raw.harvesting_fields && raw.harvesting_fields.length > 0
+  const isClean = visualScore !== null && visualScore < 40 && !isFailed && raw?.domain_brand_match !== false;
+  const brand = isFailed
+    ? 'None (Host Unreachable)'
+    : raw?.detected_brand || effectiveDomData?.title || null;
+  const hasCredForm = !isFailed && Boolean(raw?.has_credential_form || effectiveDomData?.has_login_fields);
+  const harvestingFields = Array.isArray(raw?.harvesting_fields) && raw.harvesting_fields.length > 0
     ? raw.harvesting_fields
-    : (domData?.inputs ? domData.inputs.map(i => i.name || i.type).filter(Boolean) : (isPhishTarget ? ['email_account', 'password_field', 'security_token'] : []));
-  const urgencyDetected = !isFailed && Boolean(raw.visual_urgency_detected || isPhishTarget);
-  const pageTitle = domData?.title || (isPhishTarget ? `Log in to your ${brand} Account - Verification` : activeDomain);
+    : Array.isArray(effectiveDomData?.inputs)
+    ? effectiveDomData.inputs.map((i) => i.name || i.type).filter(Boolean)
+    : [];
+  const urgencyDetected = !isFailed && Boolean(raw?.visual_urgency_detected);
+  const pageTitle = effectiveDomData?.title || null;
+  const primaryFinding = Array.isArray(effectiveEvidence?.findings) && effectiveEvidence.findings.length > 0
+    ? effectiveEvidence.findings[0]
+    : null;
 
   return (
     <div className="panel-card p-4 sm:p-6 space-y-6">
@@ -64,15 +106,21 @@ export default function VisualPreview({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-lg font-black text-ink tracking-tight m-0">
-                Visual Brand Spoofing & Live Webpage Inspector
+                Visual Brand Spoofing &amp; Webpage Evidence Inspector
               </h3>
               <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[var(--teal)] text-[var(--cream)] border border-ink flex items-center gap-1">
                 <Sparkles className="w-3 h-3" />
-                VISUAL AGENT HEADLESS CAPTURE
+                EVIDENCE-ONLY CAPTURE VIEW
               </span>
+              <ProvenanceBadge
+                provenance={
+                  effectiveEvidence?.provenance ||
+                  (safeScreenshotUri ? 'Observed' : 'Unavailable')
+                }
+              />
             </div>
             <p className="text-xs font-semibold text-[var(--muted)] mt-1 mb-0">
-              Real-time Chromium viewport render and HTML DOM form inspection for brand impersonation and credential theft.
+              Displays server-captured Chromium screenshots and observed DOM inspection metadata without loading target pages in your browser.
             </p>
           </div>
         </div>
@@ -80,18 +128,22 @@ export default function VisualPreview({
         <div className="flex items-center gap-2">
           <span className="status-pill text-xs font-extrabold">
             Visual Threat Score:{' '}
-            <strong className={visualScore >= 70 ? 'text-[var(--red)] ml-1' : visualScore >= 40 ? 'text-[var(--brick)] ml-1' : 'text-[var(--green)] ml-1'}>
-              {visualScore}/100
-            </strong>
+            {visualScore !== null ? (
+              <strong className={visualScore >= 70 ? 'text-[var(--red)] ml-1' : visualScore >= 40 ? 'text-[var(--brick)] ml-1' : 'text-[var(--green)] ml-1'}>
+                {visualScore}/100
+              </strong>
+            ) : (
+              <strong className="text-[var(--muted)] ml-1">Unavailable</strong>
+            )}
           </span>
         </div>
       </div>
 
-      {/* Main Grid: Viewport Frame (Left 7 Cols) + Forensic Detections (Right 5 Cols) */}
+      {/* Main Grid: Server Capture Frame (Left 7 Cols) + Forensic Detections (Right 5 Cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Browser Viewport Frame */}
+        {/* Left: Server Capture Viewport Frame */}
         <div className="lg:col-span-7 bg-[var(--cream-light)] rounded-xl border-2 border-ink overflow-hidden shadow-[3px_3px_0_var(--ink)] flex flex-col">
-          {/* Chrome Title Bar with Mode Switcher & Open Link */}
+          {/* Static Address Header (non-clickable plain text) */}
           <div className="bg-[var(--cream-dark)] px-3 py-2 border-b-2 border-ink flex items-center justify-between text-xs font-bold text-ink gap-2 flex-wrap">
             <div className="flex items-center gap-2 min-w-0">
               <div className="flex items-center gap-1 shrink-0">
@@ -99,218 +151,133 @@ export default function VisualPreview({
                 <span className="w-2.5 h-2.5 rounded-full bg-[var(--amber)] border border-ink inline-block" />
                 <span className="w-2.5 h-2.5 rounded-full bg-[var(--green)] border border-ink inline-block" />
               </div>
-              <div className="flex items-center gap-1 px-2.5 py-0.5 bg-[var(--cream-light)] rounded border border-ink text-[11px] font-mono text-ink truncate max-w-[200px] sm:max-w-xs shadow-[1px_1px_0_var(--ink)]">
+              <div className="flex items-center gap-1 px-2.5 py-0.5 bg-[var(--cream-light)] rounded border border-ink text-[11px] font-mono text-ink truncate max-w-[240px] sm:max-w-sm shadow-[1px_1px_0_var(--ink)]">
                 <Lock className="w-3 h-3 text-[var(--teal)] shrink-0" />
-                <span className="truncate">{activeDomain}</span>
+                <span className="truncate">{displayDomain}</span>
               </div>
             </div>
 
-            {/* Mode Toggle Controls */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setViewMode('snapshot')}
-                className={`px-2 py-0.5 rounded text-[10px] font-black border border-ink transition shadow-[1px_1px_0_var(--ink)] ${viewMode === 'snapshot' ? 'bg-[var(--teal)] text-[var(--cream-light)]' : 'bg-[var(--cream-light)] text-ink hover:bg-[var(--cream-tile)]'}`}
-              >
-                📷 Snapshot
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('interactive')}
-                className={`px-2 py-0.5 rounded text-[10px] font-black border border-ink transition shadow-[1px_1px_0_var(--ink)] ${viewMode === 'interactive' ? 'bg-[var(--brick)] text-[var(--cream-light)]' : 'bg-[var(--cream-light)] text-ink hover:bg-[var(--cream-tile)]'}`}
-                title="Render live interactive webpage inside sandboxed webview"
-              >
-                🌐 Live Interactive
-              </button>
-              <a
-                href={normalizedTargetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-1 rounded bg-[var(--cream-light)] hover:bg-[var(--cream-tile)] border border-ink text-ink shadow-[1px_1px_0_var(--ink)]"
-                title="Open live webpage in new tab"
-              >
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              <span className="px-2 py-0.5 rounded text-[10px] font-black border border-ink bg-[var(--teal)] text-[var(--cream-light)] shadow-[1px_1px_0_var(--ink)]">
+                {safeScreenshotUri
+                  ? isReplayCapture
+                    ? '📷 Labeled Replay Frame'
+                    : isFixtureCapture
+                    ? '📷 Labeled Fixture Image'
+                    : '📷 Server Capture Only'
+                  : '📷 Capture Unavailable'}
+              </span>
             </div>
+          </div>
+
+          {/* Read-only Capture Time, Status, Mode & Evidence Link Strip (Phase 5) */}
+          <div className="bg-[var(--cream)] px-3 py-1.5 border-b border-ink/20 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-ink">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-1.5 py-0.5 rounded bg-[var(--cream-light)] border border-ink/30 font-black">
+                STATUS: {captureStatusLabel}
+              </span>
+              {captureMode && (
+                <span className="px-1.5 py-0.5 rounded bg-[var(--cream-light)] border border-ink/20 text-[var(--muted)]">
+                  MODE: {String(captureMode).toUpperCase()}
+                </span>
+              )}
+              {linkedEvidenceId && (
+                <span className="px-1.5 py-0.5 rounded bg-[var(--cream-light)] border border-ink/20 text-[var(--teal)] font-bold">
+                  EVIDENCE: {linkedEvidenceId}
+                </span>
+              )}
+            </div>
+            <span className="text-[var(--muted)] font-bold">
+              Captured: {capturedAtDisplay || (isAnalyzing || browserStreamState?.status === 'running' ? 'Pending' : 'Unavailable')}
+            </span>
           </div>
 
           {/* Viewport Screen Content */}
           <div className="p-3 sm:p-4 flex-1 flex flex-col justify-center items-center bg-[#1E232A] min-h-[440px] overflow-hidden">
-            {viewMode === 'interactive' ? (
-              /* Live Interactive Iframe */
-              <div className="w-full h-full min-h-[440px] flex flex-col bg-white rounded border-2 border-ink shadow-md overflow-hidden relative">
-                <div className="bg-[#2D3748] text-slate-200 text-[10px] font-mono px-3 py-1.5 flex items-center justify-between border-b border-ink shrink-0 gap-2">
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                    <span className="truncate">LIVE EMBEDDED WEBVIEW: {normalizedTargetUrl}</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[9px] text-slate-400 hidden sm:inline">
-                      (If blocked by X-Frame-Options, use 📷 Snapshot)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIframeKey((k) => k + 1)}
-                      className="p-1 hover:text-white rounded bg-slate-700/60"
-                      title="Reload live webview"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-                <iframe
-                  key={iframeKey}
-                  src={normalizedTargetUrl}
-                  title={`Live webview of ${activeDomain}`}
-                  className="w-full flex-1 h-[420px] border-0"
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                />
-              </div>
-            ) : screenshotDataUri ? (
-              /* High-Resolution Playwright Headless Screenshot */
+            {safeScreenshotUri ? (
               <div className="w-full flex flex-col items-center">
                 <div className="w-full bg-[#11161D] p-2 rounded-t border-t-2 border-x-2 border-ink flex items-center justify-between text-[11px] font-mono text-slate-300">
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="font-bold text-white">Headless Chromium Viewport Capture (1280×800)</span>
+                    <span className={`w-2.5 h-2.5 rounded-full ${isFailed ? 'bg-amber-400' : isReplayCapture ? 'bg-cyan-400' : isFixtureCapture ? 'bg-sky-400' : 'bg-emerald-400'}`} />
+                    <span className="font-bold text-white">
+                      {isFailed
+                        ? 'Server Capture Error Screen (Headless Chromium)'
+                        : isReplayCapture
+                        ? 'Prerecorded Replay Frame (Controlled Offline Frame)'
+                        : isFixtureCapture
+                        ? 'Fixture Image (Simulated Demo Capture — Not Live)'
+                        : 'Approved Server-Captured Image (Headless Chromium)'}
+                    </span>
                   </div>
-                  <a
-                    href={screenshotDataUri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[10px] font-bold text-teal-400 hover:underline flex items-center gap-1"
-                  >
-                    View Full Image <ExternalLink className="w-3 h-3" />
-                  </a>
+                  {errorCode && (
+                    <span className="text-[10px] text-amber-300 font-mono">{errorCode}</span>
+                  )}
                 </div>
                 <img
-                  src={screenshotDataUri}
-                  alt={`Live Chromium screen capture of ${activeDomain}`}
+                  src={safeScreenshotUri}
+                  alt={
+                    isReplayCapture
+                      ? `Replay capture frame for ${displayDomain}`
+                      : isFixtureCapture
+                      ? `Fixture preview image for ${displayDomain}`
+                      : `Server-captured Chromium screenshot of ${displayDomain}`
+                  }
                   className="w-full h-auto max-h-[500px] object-contain rounded-b border-2 border-ink shadow-2xl"
                 />
-                <div className="mt-2 text-[10px] font-mono text-slate-400 flex items-center gap-2">
-                  <span>DOM Hydration Verified • 1:1 Pixel Match • Pure Headless Chromium Capture</span>
+                <div className="mt-2 text-[10px] font-mono text-slate-400">
+                  <span>
+                    {isReplayCapture
+                      ? 'Rendered from labeled prerecorded replay artifact • Live target links disabled'
+                      : isFixtureCapture
+                      ? 'Rendered from labeled simulated fixture artifact • Live target links disabled'
+                      : 'Rendered from approved stored server screenshot artifact • Live target links disabled'}
+                  </span>
                 </div>
+                {isPlaceholderSite && (
+                  <div className="mt-2 w-full rounded border border-amber-400/60 bg-amber-950/60 px-3 py-2 text-[11px] font-bold text-amber-200 text-center">
+                    🚧 Placeholder / &ldquo;Coming Soon&rdquo; notice captured — domain resolves in DNS, but no live website application is active.
+                  </div>
+                )}
               </div>
-            ) : isFailed ? (
-              /* Chrome Dark Error Screen Fallback */
-              <div className="w-full max-w-md bg-[#202124] text-[#E8EAED] rounded-lg p-6 border-2 border-ink shadow-2xl flex flex-col items-center text-center font-sans">
-                <div className="w-12 h-12 mb-3 text-[#9AA0A6] flex items-center justify-center">
-                  <svg className="w-10 h-10 fill-current" viewBox="0 0 24 24">
-                    <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 3c1.93 0 3.5 1.57 3.5 3.5S13.93 13 12 13s-3.5-1.57-3.5-3.5S10.07 6 12 6zm7 13H5v-.23c0-.62.28-1.2.76-1.58C7.47 15.82 9.64 15 12 15s4.53.82 6.24 2.19c.48.38.76.96.76 1.58V19z" />
-                  </svg>
-                </div>
-                <h4 className="text-lg font-bold text-white mb-2 tracking-tight">
-                  This site can’t be reached
-                </h4>
-                <p className="text-xs text-[#9AA0A6] mb-1">
-                  Check if there is a typo in <strong className="text-white font-mono">{activeDomain}</strong>.
-                </p>
-                <div className="text-[11px] font-mono text-[#9AA0A6] uppercase tracking-wider mb-4">
-                  {errorCode}
-                </div>
-                <button
-                  type="button"
-                  disabled
-                  className="px-5 py-1.5 bg-[#8AB4F8] text-[#202124] font-bold text-xs rounded-full cursor-not-allowed"
-                >
-                  Reload
-                </button>
-              </div>
-            ) : isAnalyzing ? (
-              /* High-Tech Playwright Scanning / Capture in Progress HUD */
+            ) : (isAnalyzing || browserStreamState?.status === 'running') ? (
               <div className="w-full max-w-md bg-[#161B22] text-[#E6EDF3] rounded-xl p-6 border-2 border-ink shadow-2xl flex flex-col items-center text-center font-mono space-y-4">
                 <div className="relative w-16 h-16 flex items-center justify-center">
-                  <div className="absolute inset-0 rounded-full border-2 border-[var(--teal)] animate-ping opacity-30" />
                   <div className="w-12 h-12 rounded-full border-2 border-[var(--teal)] border-t-transparent animate-spin flex items-center justify-center">
                     <Monitor className="w-5 h-5 text-[var(--teal)]" />
                   </div>
                 </div>
                 <div>
                   <h4 className="text-sm font-black text-white uppercase tracking-wider mb-1">
-                    Playwright Headless Viewport Capture
+                    Server Capture Pending
                   </h4>
-                  <p className="text-xs text-slate-400 font-sans mb-3">
-                    Navigating to <strong className="text-[var(--teal)] font-mono">{normalizedTargetUrl}</strong> (1280×800)...
+                  <p className="text-xs text-slate-400 font-sans mb-2">
+                    Waiting for server-side Chromium inspection of <strong className="text-[var(--teal)] font-mono">{displayDomain}</strong>.
                   </p>
-                  <div className="text-[11px] text-slate-400 bg-[#0D1117] p-3 rounded border border-slate-800 text-left space-y-1.5 font-mono">
-                    <div className="flex items-center gap-2 text-emerald-400">
-                      <span>✓</span> Headless Chromium Engine Initialized
-                    </div>
-                    <div className="flex items-center gap-2 text-amber-300">
-                      <span className="animate-spin text-xs">⟳</span> Inspecting DOM & Form Inputs
-                    </div>
-                    <div className="flex items-center gap-2 text-slate-500">
-                      <span>○</span> Generating 1280×800 Viewport Screenshot
-                    </div>
-                  </div>
-                </div>
-                <p className="text-[10px] text-slate-500 italic">
-                  Real-time visual telemetry will render automatically as soon as headless capture completes.
-                </p>
-              </div>
-            ) : isPhishTarget ? (
-              /* High-Fidelity Phishing Lure Viewport Render */
-              <div className="w-full max-w-md bg-[#ffffff] text-[#111827] rounded-xl p-6 border-2 border-[var(--brick)] shadow-2xl flex flex-col items-center text-center font-sans space-y-4 relative">
-                <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-[var(--brick)] text-white text-[9px] font-black uppercase tracking-wider">
-                  ⚠️ Deceptive Lure
-                </div>
-                <div className="w-12 h-12 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 font-black text-xl">
-                  {brand.slice(0, 1)}
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-base font-bold text-gray-900 m-0">
-                    Sign in to your {brand} Account
-                  </h4>
-                  <p className="text-xs text-gray-500 m-0">
-                    Urgent: Your account requires immediate security identity verification.
+                  <p className="text-[11px] text-slate-400 font-sans m-0">
+                    If headless capture completes and returns an image, it will appear here automatically.
                   </p>
-                </div>
-                <div className="w-full space-y-2.5 text-left">
-                  <div>
-                    <label className="text-[10px] font-bold text-gray-700 block mb-1">Email or username</label>
-                    <div className="w-full px-3 py-1.5 border border-red-400 rounded bg-red-50/40 text-xs font-mono text-gray-800 flex items-center justify-between">
-                      <span>user@example.com</span>
-                      <span className="text-[9px] font-black text-red-600 uppercase">Harvest Target</span>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-gray-700 block mb-1">Password</label>
-                    <div className="w-full px-3 py-1.5 border border-red-400 rounded bg-red-50/40 text-xs font-mono text-gray-800 flex items-center justify-between">
-                      <span>••••••••••••</span>
-                      <span className="text-[9px] font-black text-red-600 uppercase">Credential Theft</span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled
-                    className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded transition mt-1 shadow-sm"
-                  >
-                    Log In / Verify Identity
-                  </button>
-                </div>
-                <div className="text-[10px] text-amber-700 bg-amber-50 p-2 rounded border border-amber-300 w-full text-left">
-                  🚨 Forensic Visual Alert: Webpage deliberately mimics {brand} authentication interface to harvest user credentials.
                 </div>
               </div>
             ) : (
-              /* Verified Benign Corporate Webpage Viewport Render */
-              <div className="w-full max-w-md bg-[#ffffff] text-[#111827] rounded-xl p-6 border-2 border-emerald-600 shadow-2xl flex flex-col items-center text-center font-sans space-y-4">
-                <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-300 flex items-center justify-center text-emerald-600 font-black text-xl">
-                  ✓
+              <div className="w-full max-w-md bg-[#161B22] text-[#E6EDF3] rounded-xl p-6 border-2 border-ink shadow-2xl flex flex-col items-center text-center font-sans space-y-3">
+                <div className="w-12 h-12 rounded-full bg-slate-800 border border-slate-600 flex items-center justify-center text-slate-300">
+                  <ImageOff className="w-6 h-6" />
                 </div>
-                <div className="space-y-1">
-                  <h4 className="text-base font-bold text-gray-900 m-0">
-                    {pageTitle}
-                  </h4>
-                  <p className="text-xs text-gray-500 m-0 font-mono">
-                    https://{activeDomain}
-                  </p>
-                </div>
-                <div className="text-xs text-emerald-800 bg-emerald-50 p-3 rounded border border-emerald-300 w-full text-left space-y-1">
-                  <div className="font-bold">✓ Verified Enterprise Web Application</div>
-                  <div className="text-[11px] text-emerald-700">Authoritative multi-homed edge infrastructure. Zero credential harvesting inputs detected.</div>
-                </div>
+                <h4 className="text-base font-black text-white m-0">
+                  {isDomainNotPresent ? 'URL / Domain Not Present' : 'Capture unavailable'}
+                </h4>
+                <p className="text-xs text-slate-300 m-0">
+                  {isDomainNotPresent
+                    ? `Host ${displayDomain} does not exist in DNS (NXDOMAIN) — no website is reachable at this address.`
+                    : isFailed
+                    ? `Headless browser capture failed for ${displayDomain}${errorCode ? ` (${errorCode})` : ''}.`
+                    : 'No server-captured screenshot was returned for this target.'}
+                </p>
+                {effectiveDomData?.error_message && (
+                  <div className="w-full text-[11px] font-mono text-amber-300 bg-[#0D1117] px-3 py-2 rounded border border-slate-700 break-words">
+                    {effectiveDomData.error_message}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -321,27 +288,55 @@ export default function VisualPreview({
           {/* Brand Mimicry Card */}
           <div className="kpi-card p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-black uppercase text-ink">Host & Brand Identity</span>
-              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${isFailed ? 'bg-[var(--red)] text-white' : isClean ? 'bg-[var(--green)] text-white' : 'bg-[var(--brick)] text-white'}`}>
-                {isFailed ? 'UNREACHABLE / NXDOMAIN' : isClean ? '✅ LEGITIMATE IDENTITY' : 'SPOOFING DETECTED'}
+              <span className="text-xs font-black uppercase text-ink">Host &amp; Brand Identity</span>
+              <span
+                className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${
+                  !hasVisualEvidence && !hasBrandData
+                    ? 'bg-[var(--cream-dark)] text-ink'
+                    : isFailed
+                    ? 'bg-[var(--red)] text-white'
+                    : isClean
+                    ? 'bg-[var(--green)] text-white'
+                    : 'bg-[var(--brick)] text-white'
+                }`}
+              >
+                {!hasVisualEvidence && !hasBrandData
+                  ? 'UNAVAILABLE'
+                  : isDomainNotPresent
+                  ? '🚫 DOMAIN NOT PRESENT'
+                  : isFailed
+                  ? 'UNREACHABLE / FAILED'
+                  : isPlaceholderSite
+                  ? '🚧 PLACEHOLDER / COMING SOON'
+                  : isClean
+                  ? '✅ LOW RISK IDENTITY'
+                  : 'FLAGGED / UNVERIFIED'}
               </span>
             </div>
             <div className="text-xs font-medium text-ink bg-[var(--cream)] p-2.5 rounded border border-ink/20 space-y-1">
               <div>
-                <span className="font-bold text-[var(--muted)]">Targeted Entity: </span>
-                <strong className="text-ink">{brand}</strong>
+                <span className="font-bold text-[var(--muted)]">Detected Entity: </span>
+                <strong className="text-ink">{brand || 'Unavailable'}</strong>
               </div>
               <div>
-                <span className="font-bold text-[var(--muted)]">Registered Host: </span>
-                <span className="font-mono text-xs text-ink font-bold">{activeDomain}</span>
+                <span className="font-bold text-[var(--muted)]">Submitted Host: </span>
+                <span className="font-mono text-xs text-ink font-bold">{displayDomain}</span>
               </div>
+              {pageTitle && (
+                <div>
+                  <span className="font-bold text-[var(--muted)]">Observed Page Title: </span>
+                  <span className="font-mono text-xs text-ink">{pageTitle}</span>
+                </div>
+              )}
               <div className="text-[10px] font-bold pt-1">
                 {isFailed ? (
-                  <span className="text-[var(--brick)]">Critical: Domain failed DNS resolution ({errorCode}). No active server at this address.</span>
-                ) : isClean ? (
-                  <span className="text-[var(--green)]">Clean Identity: Page title "{pageTitle}" reflects nominal web application operation.</span>
+                  <span className="text-[var(--brick)]">
+                    Host did not load successfully{errorCode ? ` (${errorCode})` : ''}.
+                  </span>
+                ) : primaryFinding ? (
+                  <span className="text-ink">{primaryFinding}</span>
                 ) : (
-                  <span className="text-[var(--brick)]">Mismatch: Domain does not belong to authorized brand infrastructure.</span>
+                  <span className="text-[var(--muted)]">No visual identity evidence recorded.</span>
                 )}
               </div>
             </div>
@@ -351,19 +346,39 @@ export default function VisualPreview({
           <div className="kpi-card p-4 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black uppercase text-ink">Credential Harvesting Form</span>
-              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${hasCredForm ? 'bg-[var(--brick)] text-white' : isFailed ? 'bg-[var(--red)] text-white' : 'bg-[var(--teal)] text-white'}`}>
-                {hasCredForm ? 'FORM ACTIVE' : isFailed ? 'GHOST LINK' : '✅ NO THREAT FORMS'}
+              <span
+                className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${
+                  !hasFormData
+                    ? 'bg-[var(--cream-dark)] text-ink'
+                    : isFailed
+                    ? 'bg-[var(--red)] text-white'
+                    : hasCredForm
+                    ? 'bg-[var(--brick)] text-white'
+                    : 'bg-[var(--teal)] text-white'
+                }`}
+              >
+                {!hasFormData
+                  ? 'UNAVAILABLE'
+                  : isFailed
+                  ? 'UNREACHABLE'
+                  : hasCredForm
+                  ? 'FORM DETECTED'
+                  : '✅ NO CREDENTIAL FORMS'}
               </span>
             </div>
             <div className="text-xs font-medium text-ink bg-[var(--cream)] p-2.5 rounded border border-ink/20 space-y-1">
               <div className="font-bold text-[var(--muted)] text-[10px] uppercase">
                 {isFailed ? 'Connection State:' : 'Input Fields Audit:'}
               </div>
-              {isFailed ? (
-                <div className="text-xs text-[var(--brick)] font-bold font-mono">
-                  No active web server listening. HTTP/HTTPS ports 80/443 closed or unresolvable.
+              {!hasFormData ? (
+                <div className="text-xs text-[var(--muted)] font-semibold">
+                  No DOM form inspection evidence available.
                 </div>
-              ) : hasCredForm ? (
+              ) : isFailed ? (
+                <div className="text-xs text-[var(--brick)] font-bold font-mono">
+                  Webpage failed to load; DOM inputs could not be inspected.
+                </div>
+              ) : hasCredForm && harvestingFields.length > 0 ? (
                 <div className="flex flex-wrap gap-1 mt-1">
                   {harvestingFields.map((f, idx) => (
                     <span key={idx} className="ioc-pill bg-[var(--brick)] text-white font-mono">
@@ -371,9 +386,13 @@ export default function VisualPreview({
                     </span>
                   ))}
                 </div>
+              ) : hasCredForm ? (
+                <div className="text-xs text-[var(--brick)] font-bold">
+                  Credential/login input fields flagged in DOM inspection.
+                </div>
               ) : (
                 <div className="text-xs text-[var(--teal)] font-bold">
-                  Zero deceptive credential harvesting inputs or password fields found on target webpage.
+                  No credential harvesting inputs reported in DOM inspection.
                 </div>
               )}
             </div>
@@ -382,21 +401,115 @@ export default function VisualPreview({
           {/* Visual Urgency Card */}
           <div className="kpi-card p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-black uppercase text-ink">Psychological Urgency & Risk</span>
-              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${isFailed ? 'bg-[var(--brick)] text-white' : urgencyDetected ? 'bg-[var(--amber)] text-ink' : 'bg-[var(--green)] text-white'}`}>
-                {isFailed ? 'ABANDONED / DECOY' : urgencyDetected ? 'FLAGGED' : '✅ CLEAN & BENIGN'}
+              <span className="text-xs font-black uppercase text-ink">Psychological Urgency &amp; Risk</span>
+              <span
+                className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${
+                  !hasUrgencyData
+                    ? 'bg-[var(--cream-dark)] text-ink'
+                    : isFailed
+                    ? 'bg-[var(--brick)] text-white'
+                    : urgencyDetected
+                    ? 'bg-[var(--amber)] text-ink'
+                    : 'bg-[var(--green)] text-white'
+                }`}
+              >
+                {!hasUrgencyData
+                  ? 'UNAVAILABLE'
+                  : isFailed
+                  ? 'UNREACHABLE'
+                  : urgencyDetected
+                  ? 'FLAGGED'
+                  : '✅ NO URGENCY FLAGGED'}
               </span>
             </div>
             <p className="text-xs font-medium text-ink m-0 bg-[var(--cream)] p-2.5 rounded border border-ink/20">
-              {isFailed
-                ? 'Target link is completely offline or non-existent in DNS. Typical of dead phishing campaigns, fast-flux sinkholes, or typo baiting.'
+              {!hasUrgencyData
+                ? 'Visual urgency assessment unavailable for this investigation.'
+                : isFailed
+                ? 'Target link did not load; page copy could not be inspected.'
                 : urgencyDetected
-                ? 'Coercive language detected: "account restricted", "24-hour deadline", and unauthorized credential submission prompt.'
-                : 'Nominal User Experience: No coercive countdowns, account restriction threats, or malicious pressure tactics detected.'}
+                ? 'Coercive urgency or account-action prompts flagged by visual inspection.'
+                : 'No coercive urgency prompts reported by visual inspection.'}
             </p>
           </div>
         </div>
       </div>
+
+      {/* Real-Time Browser Network, Redirect & API Call Telemetry */}
+      {(() => {
+        const netReqs = Array.isArray(raw?.network_requests) && raw.network_requests.length > 0
+          ? raw.network_requests
+          : (Array.isArray(browserStreamState?.networkRequests) ? browserStreamState.networkRequests : []);
+        const thirdParties = Array.isArray(raw?.third_party_domains) && raw.third_party_domains.length > 0
+          ? raw.third_party_domains
+          : (Array.isArray(browserStreamState?.thirdPartyDomains) ? browserStreamState.thirdPartyDomains : []);
+        const finalUrl = raw?.final_url || effectiveDomData?.final_url || browserStreamState?.finalUrl || null;
+        const httpStatus = raw?.http_status ?? effectiveDomData?.http_status ?? browserStreamState?.httpStatus ?? null;
+        const extScripts = raw?.external_scripts ?? effectiveDomData?.external_scripts ?? browserStreamState?.externalScripts ?? 0;
+        const apiCalls = raw?.api_calls_count ?? effectiveDomData?.api_calls_count ?? browserStreamState?.apiCallsCount ?? 0;
+        const redirects = Array.isArray(raw?.redirect_chain) && raw.redirect_chain.length > 0
+          ? raw.redirect_chain
+          : (Array.isArray(effectiveDomData?.redirect_chain) && effectiveDomData.redirect_chain.length > 0
+              ? effectiveDomData.redirect_chain
+              : (browserStreamState?.redirectChain || []));
+
+        if (!finalUrl && httpStatus === null && netReqs.length === 0) return null;
+
+        return (
+          <div className="kpi-card p-4 space-y-2.5 bg-[var(--cream-light)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-ink/20">
+              <span className="text-xs font-black uppercase text-ink">
+                Isolated Browser Network &amp; API Call Inspection
+              </span>
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono font-bold">
+                {httpStatus !== null && (
+                  <span className="px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30 text-ink">
+                    HTTP {httpStatus}
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30 text-ink">
+                  Requests: {netReqs.length} ({apiCalls} XHR/Fetch)
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30 text-ink">
+                  Scripts: {extScripts} • 3rd-Party Hosts: {thirdParties.length}
+                </span>
+              </div>
+            </div>
+
+            {finalUrl && (
+              <div className="text-[11px] font-mono text-ink bg-[var(--cream)] px-2.5 py-1.5 rounded border border-ink/20 break-all">
+                <strong className="text-[var(--muted)] mr-1.5">Final Destination:</strong>
+                {finalUrl}
+                {redirects.length > 1 ? ` (${redirects.length - 1} redirect hop(s))` : ''}
+              </div>
+            )}
+
+            {netReqs.length > 0 && (
+              <div className="max-h-44 overflow-y-auto space-y-1 text-[10px] font-mono">
+                {netReqs.slice(0, 25).map((req, idx) => (
+                  <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--cream)] border border-ink/15">
+                    <span className="text-ink truncate max-w-[70%]">
+                      <strong className="text-[var(--teal)] mr-1">{req.method || 'GET'}</strong>
+                      <span className="text-[var(--muted)] mr-1">[{req.resource_type || 'other'}]</span>
+                      {req.url}
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {req.is_third_party && (
+                        <span className="px-1 py-0.5 rounded bg-[var(--amber)] text-ink font-bold">3RD-PARTY</span>
+                      )}
+                      {req.blocked ? (
+                        <span className="px-1 py-0.5 rounded bg-[var(--crimson)] text-white font-bold">BLOCKED</span>
+                      ) : (
+                        <span className="font-bold text-ink">{req.status ?? '—'}</span>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

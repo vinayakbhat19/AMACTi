@@ -1,16 +1,32 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Copy, Download, Check, FileCode2 } from 'lucide-react';
 
 export default function StixExportModal({ isOpen, onClose, stixBundle, investigationId }) {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCopied(false);
+    }
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, [isOpen]);
+
   if (!isOpen || !stixBundle) return null;
 
-  const [copied, setCopied] = useState(false);
   const jsonString = JSON.stringify(stixBundle, null, 2);
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(jsonString);
+    navigator.clipboard?.writeText(jsonString);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleDownload = () => {

@@ -8,7 +8,11 @@ logger = logging.getLogger("amacti.episodic_memory")
 
 class EpisodicMemoryAgent(BaseAgent):
     def __init__(self):
-        super().__init__(agent_id="episodic_memory", agent_name="Episodic Memory & Threat Graph Agent (★ Novel)")
+        super().__init__(
+            agent_id="episodic_memory",
+            agent_name="Episodic Memory & Threat Graph Agent (★ Novel)",
+            default_source="store:neo4j_episodic_graph"
+        )
         self._neo4j_driver = None
         self._init_neo4j()
 
@@ -29,10 +33,11 @@ class EpisodicMemoryAgent(BaseAgent):
         findings: List[str] = []
         risk_points = 0.0
 
+        demo_mode = bool(context.get("demo_mode", False))
         clean_domain = domain.lower().split(":")[0]
-        primary_ip = context.get("primary_ip", "185.220.101.5")
-        registrar = context.get("registrar", "NiceNIC LLC / Bulletproof")
-        impersonated_brand = context.get("impersonated_brand", "State Bank of India")
+        primary_ip = context.get("primary_ip")
+        registrar = context.get("registrar")
+        impersonated_brand = context.get("impersonated_brand")
 
         is_known_benign = any(clean_domain.endswith(d) for d in [
             "google.com", "google.co.in", "onlinesbi.sbi", "sbi.co.in", "hdfcbank.com",
@@ -43,12 +48,65 @@ class EpisodicMemoryAgent(BaseAgent):
         edges: List[GraphEdge] = []
         matched_campaigns: List[str] = []
         similarity_score = 0.0
+        provenance = "Unavailable"
+
+        if not demo_mode:
+            # Neo4j historical graph is not wired for recall in live runs when driver is inactive
+            nodes.append(
+                GraphNode(
+                    id=clean_domain,
+                    label=clean_domain,
+                    type="Domain",
+                    properties={"status": "Current Investigation Only", "graph_store": "Unavailable"}
+                )
+            )
+            if primary_ip and primary_ip != "0.0.0.0":
+                nodes.append(
+                    GraphNode(
+                        id=primary_ip,
+                        label=primary_ip,
+                        type="IP",
+                        properties={"source": "DNS Probe (Observed)"}
+                    )
+                )
+                edges.append(GraphEdge(source=clean_domain, target=primary_ip, relationship="RESOLVES_TO"))
+
+            findings.append("Historical threat graph unavailable (Neo4j database disconnected); no campaign correlation performed.")
+            threat_graph = ThreatGraphData(
+                nodes=nodes,
+                edges=edges,
+                matched_campaigns=[],
+                campaign_similarity_score=0.0,
+                provenance="Unavailable"
+            )
+            return AgentEvidence(
+                agent_id=self.agent_id,
+                agent_name=self.agent_name,
+                verdict="UNAVAILABLE",
+                risk_score=0.0,
+                confidence=None,
+                provenance="Unavailable",
+                field_provenance={"neo4j_history": "Unavailable", "current_nodes": "Observed" if primary_ip else "Unavailable"},
+                findings=findings,
+                raw_metrics={
+                    "matched_campaigns": [],
+                    "similarity_score": 0.0,
+                    "node_count": len(nodes),
+                    "edge_count": len(edges),
+                    "graph_data": threat_graph.model_dump()
+                }
+            )
+
+        # Explicit Demo Mode: clearly labeled synthetic campaign graph
+        provenance = "Simulated"
+        primary_ip = primary_ip or "185.220.101.5"
+        registrar = registrar or "Simulated Privacy Registrar (Demo)"
 
         if is_known_benign:
-            nodes.append(GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"status": "Trusted"}))
-            nodes.append(GraphNode(id="trusted_net", label="Enterprise Infrastructure", type="Campaign", properties={"category": "Benign"}))
+            nodes.append(GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"status": "Trusted (Demo)"}))
+            nodes.append(GraphNode(id="trusted_net", label="Enterprise Infrastructure (Demo)", type="Campaign", properties={"category": "Benign"}))
             edges.append(GraphEdge(source=clean_domain, target="trusted_net", relationship="PART_OF_CAMPAIGN"))
-            findings.append("Episodic Graph: No historical correlation with malicious campaigns. Domain linked to verified corporate entity.")
+            findings.append("[SIMULATED DEMO] Episodic Graph: Synthetic benign baseline match.")
             risk_points = 0.01
         else:
             is_phish = any(w in target_url.lower() for w in [
@@ -70,65 +128,61 @@ class EpisodicMemoryAgent(BaseAgent):
                     GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"risk": "HIGH", "status": "NXDOMAIN Ghost Host"}),
                     GraphNode(id="nxdomain_dns", label="DNS A/AAAA: None (NXDOMAIN)", type="Infrastructure", properties={"status": "UNRESOLVED"}),
                     GraphNode(id="unregistered_whois", label="WHOIS: No Delegation", type="Registrar", properties={"status": "INACTIVE"}),
-                    GraphNode(id="orphan_actor", label="Threat Actor: Uncorrelated Typo/Disposable Lure", type="ThreatActor", properties={"attribution": "Zero Known Threat Mesh"})
+                    GraphNode(id="orphan_actor", label="Threat Actor: Uncorrelated Typo/Disposable Lure (Demo)", type="ThreatActor", properties={"attribution": "Zero Known Threat Mesh"})
                 ])
                 edges.extend([
                     GraphEdge(source=clean_domain, target="nxdomain_dns", relationship="FAILED_RESOLUTION"),
                     GraphEdge(source=clean_domain, target="unregistered_whois", relationship="LACKS_REGISTRATION"),
                     GraphEdge(source=clean_domain, target="orphan_actor", relationship="POTENTIAL_SINKHOLE")
                 ])
-                findings.append("Episodic Memory: Domain failed DNS resolution. Flagged as unresolvable ghost domain with 0 active threat mesh overlap.")
+                findings.append("[SIMULATED DEMO] Synthetic ghost-domain graph.")
                 similarity_score = 0.0
                 risk_points = 0.65
             elif is_phish or brand_target:
                 if "paypal" in target_url.lower():
-                    campaign_name = "Global-PayPal-Credential-Harvest-Mesh"
-                    actor_name = "UNC-PhishGroup-PayPal"
-                    matched_campaigns.extend([campaign_name, "FinPhish-Global-Cluster"])
+                    campaign_name = "Global-PayPal-Credential-Harvest-Mesh (Demo)"
+                    actor_name = "UNC-PhishGroup-PayPal (Demo)"
+                    matched_campaigns.extend([campaign_name, "FinPhish-Global-Cluster (Demo)"])
                 elif "amazon" in target_url.lower():
-                    campaign_name = "Amazon-Prime-Lure-Wave"
-                    actor_name = "UNC-RetailScam-Cluster"
-                    matched_campaigns.extend([campaign_name, "Ad-Fraud-Ring-02"])
+                    campaign_name = "Amazon-Prime-Lure-Wave (Demo)"
+                    actor_name = "UNC-RetailScam-Cluster (Demo)"
+                    matched_campaigns.extend([campaign_name, "Ad-Fraud-Ring-02 (Demo)"])
                 else:
-                    campaign_name = "Operation Fake-UPI-Harvest-2026"
-                    actor_name = "UNC-FinPhish-India"
-                    matched_campaigns.extend([campaign_name, "FinPhish-India-Ring-04"])
+                    campaign_name = "Operation Fake-UPI-Harvest-2026 (Demo)"
+                    actor_name = "UNC-FinPhish-India (Demo)"
+                    matched_campaigns.extend([campaign_name, "FinPhish-India-Ring-04 (Demo)"])
 
                 similarity_score = 0.92
-
-                findings.append(f"Memory Match: Infrastructure overlaps by 92% with active campaign '{campaign_name}'.")
-                findings.append(f"Identified previous incidents targeting '{brand_target or 'Enterprise Brands'}' with matching lure structure.")
-                if is_nxdomain:
-                    findings.append("Note: Host is an unresolvable fast-flux / ghost domain actively spoofing brand identity.")
+                findings.append(f"[SIMULATED DEMO] Synthetic campaign overlap ({int(similarity_score * 100)}%) with '{campaign_name}'.")
                 risk_points = 0.90
 
-                # Build real graph nodes & edges matching investigated entity
                 nodes.extend([
-                    GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"risk": "High", "target": brand_target or "Generic"}),
-                    GraphNode(id=primary_ip if not is_nxdomain else "DNS A/AAAA: NXDOMAIN", label=primary_ip if not is_nxdomain else "DNS A/AAAA: None (NXDOMAIN)", type="IP" if not is_nxdomain else "Infrastructure", properties={"asn": context.get("asn", "Unassigned") if not is_nxdomain else "NXDOMAIN"}),
-                    GraphNode(id=registrar if registrar != "Unknown" else "Registrar: Anonymous Privacy Guard", label=registrar if registrar != "Unknown" else "Anonymous Privacy Guard", type="Registrar", properties={"privacy": "ENABLED"}),
-                    GraphNode(id=campaign_name, label=campaign_name, type="Campaign", properties={"first_seen": "2026-Q1"}),
-                    GraphNode(id=actor_name, label=actor_name, type="ThreatActor", properties={"attribution": "Financial Cybercrime"}),
-                    GraphNode(id=brand_target or "Target Brand Asset", label=brand_target or "Target Brand Asset", type="Brand", properties={"impersonated": "TRUE", "sector": "Financial / Tech"})
+                    GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"risk": "High", "target": brand_target or "Generic", "provenance": "Simulated"}),
+                    GraphNode(id=primary_ip if not is_nxdomain else "DNS A/AAAA: NXDOMAIN", label=primary_ip if not is_nxdomain else "DNS A/AAAA: None (NXDOMAIN)", type="IP" if not is_nxdomain else "Infrastructure", properties={"asn": context.get("asn") or "Unassigned"}),
+                    GraphNode(id=registrar, label=registrar, type="Registrar", properties={"privacy": "Simulated"}),
+                    GraphNode(id=campaign_name, label=campaign_name, type="Campaign", properties={"mode": "Demo"}),
+                    GraphNode(id=actor_name, label=actor_name, type="ThreatActor", properties={"mode": "Demo"}),
+                    GraphNode(id=brand_target or "Target Brand Asset", label=brand_target or "Target Brand Asset", type="Brand", properties={"impersonated": "TRUE"})
                 ])
 
                 edges.extend([
                     GraphEdge(source=clean_domain, target=primary_ip if not is_nxdomain else "DNS A/AAAA: NXDOMAIN", relationship="RESOLVES_TO" if not is_nxdomain else "FAILED_RESOLUTION"),
-                    GraphEdge(source=clean_domain, target=registrar if registrar != "Unknown" else "Registrar: Anonymous Privacy Guard", relationship="REGISTERED_WITH"),
+                    GraphEdge(source=clean_domain, target=registrar, relationship="REGISTERED_WITH"),
                     GraphEdge(source=clean_domain, target=brand_target or "Target Brand Asset", relationship="IMPERSONATES"),
                     GraphEdge(source=clean_domain, target=campaign_name, relationship="PART_OF_CAMPAIGN"),
                     GraphEdge(source=campaign_name, target=actor_name, relationship="ATTRIBUTED_TO")
                 ])
             else:
-                nodes.append(GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"status": "Uncorrelated"}))
-                findings.append("Episodic Memory: First time encountering this domain entity. Stored into graph for future correlation.")
+                nodes.append(GraphNode(id=clean_domain, label=clean_domain, type="Domain", properties={"status": "Uncorrelated (Demo)"}))
+                findings.append("[SIMULATED DEMO] First encounter placeholder graph.")
                 risk_points = 0.25
 
         threat_graph = ThreatGraphData(
             nodes=nodes,
             edges=edges,
             matched_campaigns=matched_campaigns,
-            campaign_similarity_score=similarity_score
+            campaign_similarity_score=similarity_score,
+            provenance=provenance
         )
 
         normalized_risk = min(1.0, max(0.0, risk_points))
@@ -144,7 +198,9 @@ class EpisodicMemoryAgent(BaseAgent):
             agent_name=self.agent_name,
             verdict=verdict,
             risk_score=round(normalized_risk, 3),
-            confidence=0.91,
+            confidence=None,
+            provenance=provenance,
+            field_provenance={"neo4j_history": "Simulated"},
             findings=findings,
             raw_metrics={
                 "matched_campaigns": matched_campaigns,

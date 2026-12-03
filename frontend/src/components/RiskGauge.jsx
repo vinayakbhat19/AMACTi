@@ -8,9 +8,12 @@ export default function RiskGauge({ report }) {
   const [copiedSummary, setCopiedSummary] = useState(false);
 
   const score = report.risk_score || 0;
-  const verdict = report.overall_verdict || 'SUSPICIOUS';
-  const tier = report.risk_tier || 'MEDIUM';
-  const confidence = Math.round((report.confidence || 0.85) * 100);
+  const verdict = report.overall_verdict || 'INSUFFICIENT_EVIDENCE';
+  const tier = report.risk_tier || 'INSUFFICIENT';
+  const eq = report.evidence_quality || null;
+  const coverageLabel = eq
+    ? `${eq.available_count}/${eq.total_signals} channels (${Math.round((eq.coverage_ratio || 0) * 100)}%)`
+    : 'Unavailable';
   const targetUrl = report.target_url || report.url || '';
   const domain = report.domain || '';
   const targetedBrand = report.targeted_brand || null;
@@ -142,8 +145,8 @@ export default function RiskGauge({ report }) {
                 LangGraph 9-agent consensus backed by XGBoost ML Classifier & Adversarial Tribunal.
               </p>
               <div className="pt-1 flex items-center justify-center sm:justify-start gap-3 text-xs font-mono">
-                <span className="text-slate-400">Model Confidence:</span>
-                <span className="text-white font-semibold">{confidence}%</span>
+                <span className="text-slate-400">Sensor Coverage:</span>
+                <span className="text-white font-semibold">{coverageLabel}</span>
               </div>
             </div>
           </div>

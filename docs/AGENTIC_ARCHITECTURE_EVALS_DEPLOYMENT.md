@@ -1,11 +1,14 @@
 # AMACTI Agentic Architecture, Evaluation Stack, and Deployment Guide
 
+> [!NOTE]
+> **Implementation Status vs. Reference Architecture**: This document describes the target enterprise agentic design patterns (*baswe.ai* 2026 framework). In the current executable codebase, live URL investigations run through the handwritten Python `asyncio` pipeline in [`backend/app/orchestrator/graph.py`](file:///Users/vinayakbhat/Documents/DOCS/ams/backend/app/orchestrator/graph.py) and rule-based [`RiskAnalysisAgent`](file:///Users/vinayakbhat/Documents/DOCS/ams/backend/app/agents/risk_agent.py) (`INSUFFICIENT_EVIDENCE` / `BENIGN` / `SUSPICIOUS` / `MALICIOUS`), rather than LangGraph, FastMCP runtime routing, Neo4j persistence, or a trained XGBoost model. See [`README.md`](file:///Users/vinayakbhat/Documents/DOCS/ams/README.md) for the exact current runtime inventory and provenance details.
+
 > **Based on the Enterprise Agentic Design Patterns Framework** (2026 Edition, *baswe.ai*)  
 > **System**: Autonomous Multi-Agent Cyber Threat Intelligence System (AMACTI)  
-> **LLM Backbone**: Google Gemini (`gemini-2.5-flash` / `gemini-1.5-pro` with multimodal vision & native tool calling)  
-> **Tool Layer**: Model Context Protocol (MCP 2.x) FastMCP Server & Clients  
-> **Visual Layer**: Playwright Headless Chromium Engine with Gemini Multimodal Vision  
-> **Interactive Visual UI**: Real-time Animated Virtual SOC Office Floorplan (WebSocket Synchronized)
+> **Target LLM Backbone**: Google Gemini (`gemini-2.5-flash` / `gemini-1.5-pro`) / Local Ollama fallback (optional enrichment in current runtime)  
+> **Tool Layer**: Model Context Protocol (MCP 2.x) reference module (`backend/app/mcp/`, currently auxiliary to main pipeline)  
+> **Visual Layer**: Playwright Headless Chromium capture (`VisualPreview` operates strictly evidence-only on server captures)  
+> **Interactive Visual UI**: Animated Virtual SOC Office Floorplan (client-side choreography separated from live REST API status)
 
 ---
 

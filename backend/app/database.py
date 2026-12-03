@@ -1,4 +1,6 @@
+import json
 import logging
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from backend.app.config import settings
@@ -20,6 +22,7 @@ except Exception as e:
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
+
 def get_db():
     db = SessionLocal()
     try:
@@ -27,49 +30,27 @@ def get_db():
     finally:
         db.close()
 
+
 def init_db():
-    import backend.app.models.db_models  # Ensure models are imported
-    Base.metadata.create_all(bind=engine)
-    logger.info("Database tables initialized successfully.")
+    """Run explicit versioned schema migrations and seed baseline dataset if empty."""
+    from backend.app.migrations import run_migrations
+
+    applied = run_migrations(engine)
+    logger.info(
+        f"Database schema ready ({len(applied)} new migration(s) applied)."
+    )
     seed_dataset_if_needed()
 
+
 def seed_dataset_if_needed():
-    import json
-    import os
     from backend.app.models.db_models import IndiaCtiDatasetDB
-
-    # Ensure table schema has sample_id
-    try:
-        with engine.connect() as conn:
-            from sqlalchemy import text
-            conn.execute(text("ALTER TABLE india_cti_dataset ADD COLUMN sample_id VARCHAR(64)"))
-            conn.commit()
-    except Exception:
-        pass
-
-    try:
-        with engine.connect() as conn:
-            from sqlalchemy import text
-            conn.execute(text("ALTER TABLE india_cti_dataset ADD COLUMN split VARCHAR(16) DEFAULT 'train'"))
-            conn.commit()
-    except Exception:
-        pass
-
-    try:
-        with engine.connect() as conn:
-            from sqlalchemy import text
-            conn.execute(text("ALTER TABLE india_cti_dataset ADD COLUMN description TEXT"))
-            conn.commit()
-    except Exception:
-        pass
 
     db = SessionLocal()
     try:
         count = db.query(IndiaCtiDatasetDB).count()
         dataset_path = os.path.join(os.path.dirname(__file__), "../data/india_cti_dataset.json")
         if count < 500 and os.path.exists(dataset_path):
-            logger.info("Seeding India-CTI benchmark records into database...")
-            # Clear old small benchmark
+            logger.info("Seeding India-CTI synthetic records into database...")
             db.query(IndiaCtiDatasetDB).delete()
             with open(dataset_path, "r", encoding="utf-8") as f:
                 records = json.load(f)
@@ -95,6 +76,3 @@ def seed_dataset_if_needed():
         logger.warning(f"Failed to seed dataset: {e}")
     finally:
         db.close()
-
-# Auto-initialize tables
-init_db()

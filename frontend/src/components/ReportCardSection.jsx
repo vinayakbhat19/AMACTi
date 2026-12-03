@@ -173,14 +173,16 @@ export default function ReportCardSection({ report, onRerun }) {
           </span>
         </div>
 
-        {/* Confidence Gauge */}
+        {/* Evidence Coverage */}
         <div className="bg-surface/90 border border-borderSubtle rounded-2xl p-5 flex flex-col items-center justify-center text-center shadow-lg">
-          <span className="text-xs font-mono text-slate-400 mb-1">Consensus Confidence</span>
+          <span className="text-xs font-mono text-slate-400 mb-1">Sensor Coverage</span>
           <div className="text-3xl font-display font-extrabold text-sky-400">
-            {Math.round((report.confidence || 0.85) * 100)}%
+            {report.evidence_quality
+              ? `${report.evidence_quality.available_count}/${report.evidence_quality.total_signals}`
+              : 'N/A'}
           </div>
           <span className="text-[10px] font-mono text-slate-400 mt-2">
-            9/9 Agents Consensus
+            {report.evidence_quality?.sufficiency || 'Observed coverage only'}
           </span>
         </div>
 
@@ -292,6 +294,7 @@ export default function ReportCardSection({ report, onRerun }) {
             screenshotDataUri={report.screenshot_data_uri}
             evidence={report.agent_evidence?.visual_analysis}
             targetUrl={report.target_url}
+            demoMode={Boolean(report.demo_mode)}
           />
         )}
 

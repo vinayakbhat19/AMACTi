@@ -73,9 +73,9 @@ class PhishingRiskClassifier:
         # Sigmoid calibration to [0.0, 1.0]
         calibrated_prob = 1.0 / (1.0 + math.exp(-max(-6.0, min(6.0, raw_score * 3.2))))
 
-        # High confidence when extreme, slightly lower when near decision boundary 0.5
+        # Boundary distance margin only (0.0-1.0); not calibrated statistical probability confidence
         distance_from_boundary = abs(calibrated_prob - 0.5) * 2.0
-        confidence = 0.80 + (distance_from_boundary * 0.18)
+        confidence = distance_from_boundary
 
         contributions.sort(key=lambda x: abs(x["impact"]), reverse=True)
         return round(calibrated_prob, 4), round(confidence, 4), contributions[:8]

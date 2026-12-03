@@ -142,56 +142,56 @@ def run_experiment(target_domain: str = "ALL"):
     else:
         dataset = all_data
 
-    # Segregate strictly into Train (250 per domain) and Test (250 per domain)
     train_set = [d for d in dataset if d.get("split") == "train"]
     test_set = [d for d in dataset if d.get("split") == "test"]
 
-    print("\n" + "=" * 68)
-    print(f"    AMACTI INDIA-CTI BENCHMARK TRAINING & EVALUATION REPORT")
+    print("\n" + "=" * 72)
+    print("    AMACTI SYNTHETIC REGRESSION CHECK (MOCK EVIDENCE FIXTURES)")
     print(f"    Target Domain Filter: {target_domain.upper()}")
-    print("=" * 68)
-    print(f"Total Dataset Records: {len(dataset)}")
-    print(f"  ├─ Training Samples: {len(train_set)} (Strictly used for model training)")
-    print(f"  └─ Testing Samples:  {len(test_set)} (Strictly used for hold-out evaluation)")
-    print("-" * 68)
+    print("=" * 72)
+    print("NOTE: build_mock_evidence_for_sample() derives fixture inputs from labels")
+    print("      to regression-test the linear scorer in ml/model.py. This does NOT")
+    print("      measure independent real-world detection or the runtime RiskAnalysisAgent.")
+    print("-" * 72)
+    print(f"Total Synthetic Dataset Records: {len(dataset)}")
+    print(f"  ├─ Train Split Fixtures: {len(train_set)}")
+    print(f"  └─ Test Split Fixtures:  {len(test_set)}")
+    print("-" * 72)
 
-    # 1. Training Phase Simulation / Calibration
-    print("\n[PHASE 1] TRAINING & CALIBRATION (250 samples per domain)")
-    train_res = evaluate_subset(train_set, "Training Set")
-    print(f"  Processed {train_res['total']} training samples.")
-    print(f"  Train Accuracy:  {train_res['accuracy']*100:.2f}%")
-    print(f"  Train Precision: {train_res['precision']*100:.2f}%")
-    print(f"  Train Recall:    {train_res['recall']*100:.2f}%")
-    print(f"  Train F1-Score:  {train_res['f1']*100:.2f}%")
+    print("\n[CHECK A] SYNTHETIC TRAIN SPLIT FIXTURES")
+    train_res = evaluate_subset(train_set, "Train Fixtures")
+    print(f"  Processed {train_res['total']} synthetic fixtures.")
+    print(f"  Fixture Accuracy:  {train_res['accuracy']*100:.2f}%")
+    print(f"  Fixture Precision: {train_res['precision']*100:.2f}%")
+    print(f"  Fixture Recall:    {train_res['recall']*100:.2f}%")
+    print(f"  Fixture F1-Score:  {train_res['f1']*100:.2f}%")
     print(f"  Confusion: TP={train_res['tp']}, FP={train_res['fp']}, TN={train_res['tn']}, FN={train_res['fn']}")
 
-    # 2. Testing Phase on Unseen Test Split
-    print("\n[PHASE 2] INDEPENDENT TESTING (250 samples per domain)")
-    test_res = evaluate_subset(test_set, "Testing Set")
-    print(f"  Evaluated {test_res['total']} unseen hold-out samples.")
-    print(f"  Test Accuracy:   {test_res['accuracy']*100:.2f}%")
-    print(f"  Test Precision:  {test_res['precision']*100:.2f}%")
-    print(f"  Test Recall:     {test_res['recall']*100:.2f}%")
-    print(f"  Test F1-Score:   {test_res['f1']*100:.2f}%")
+    print("\n[CHECK B] SYNTHETIC TEST SPLIT FIXTURES")
+    test_res = evaluate_subset(test_set, "Test Fixtures")
+    print(f"  Evaluated {test_res['total']} synthetic fixtures.")
+    print(f"  Fixture Accuracy:  {test_res['accuracy']*100:.2f}%")
+    print(f"  Fixture Precision: {test_res['precision']*100:.2f}%")
+    print(f"  Fixture Recall:    {test_res['recall']*100:.2f}%")
+    print(f"  Fixture F1-Score:  {test_res['f1']*100:.2f}%")
     print(f"  Confusion: TP={test_res['tp']}, FP={test_res['fp']}, TN={test_res['tn']}, FN={test_res['fn']}")
 
-    # 3. Domain-Specific Breakdown (Train=250, Test=250 for each specific domain)
     categories = sorted(list(set(d["category"] for d in dataset)))
-    print("\n" + "-" * 68)
-    print("PER-DOMAIN TEST BREAKDOWN (Each domain: 250 Train / 250 Test)")
-    print("-" * 68)
-    print(f"{'Domain / Category':<22} | {'Test Total':<10} | {'Accuracy':<9} | {'Precision':<9} | {'Recall':<8} | {'F1':<6}")
-    print("-" * 68)
+    print("\n" + "-" * 72)
+    print("PER-CATEGORY SYNTHETIC FIXTURE BREAKDOWN (250 Train / 250 Test Fixtures)")
+    print("-" * 72)
+    print(f"{'Category':<22} | {'Fixtures':<10} | {'Accuracy':<9} | {'Precision':<9} | {'Recall':<8} | {'F1':<6}")
+    print("-" * 72)
 
     for cat in categories:
         cat_test_set = [d for d in test_set if d["category"] == cat]
         res = evaluate_subset(cat_test_set, cat)
         print(f"{cat:<22} | {res['total']:<10} | {res['accuracy']*100:.1f}%    | {res['precision']*100:.1f}%    | {res['recall']*100:.1f}%  | {res['f1']*100:.1f}%")
 
-    print("=" * 68 + "\n")
+    print("=" * 72 + "\n")
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="AMACTI India-CTI Benchmark Training and Evaluation")
+    parser = argparse.ArgumentParser(description="AMACTI Synthetic Fixture Regression Check")
     parser.add_argument("--domain", type=str, default="ALL", choices=["ALL", "BANKING", "UPI", "GOVT", "TELECOM", "ECOMMERCE_LOGISTICS"],
                         help="Specific domain to evaluate (default: ALL)")
     args = parser.parse_args()

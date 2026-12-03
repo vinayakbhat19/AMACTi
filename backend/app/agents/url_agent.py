@@ -7,14 +7,18 @@ from backend.app.models.schemas import AgentEvidence
 
 class UrlAnalysisAgent(BaseAgent):
     def __init__(self):
-        super().__init__(agent_id="url_analysis", agent_name="URL Structure & Lexical Analysis Agent")
+        super().__init__(
+            agent_id="url_analysis",
+            agent_name="URL Structure & Lexical Analysis Agent",
+            default_source="sensor:url_lexical_analyzer"
+        )
         self.suspicious_tlds = {
             "xyz", "top", "tk", "ml", "cf", "gq", "buzz", "club", "icu",
             "work", "cn", "pw", "cc", "live", "online", "fit", "rest", "cam"
         }
         self.target_keywords = [
             "sbi", "yono", "hdfc", "icici", "axis", "pnb", "bob", "kotak",
-            "upi", "paytm", "phonepe", "gpay", "bhim",
+            "upi", "paytm", "phonepe", "gpay", "bhim", "paypal", "amazon",
             "kyc", "otp", "aadhaar", "pan", "refund", "tax", "income-tax",
             "reward", "cashback", "lottery", "claim", "bonus", "winner",
             "verify", "verification", "update", "secure", "login", "signin", "portal"
@@ -68,6 +72,7 @@ class UrlAnalysisAgent(BaseAgent):
         is_official_brand = any(hostname.endswith(off) for off in [
             "onlinesbi.sbi", "sbi.co.in", "hdfcbank.com", "icicibank.com",
             "axisbank.com", "google.com", "google.co.in", "paypal.com",
+            "amazon.com", "amazon.in",
             "microsoft.com", "incometax.gov.in", "uidai.gov.in"
         ])
 
@@ -119,7 +124,12 @@ class UrlAnalysisAgent(BaseAgent):
             agent_name=self.agent_name,
             verdict=verdict,
             risk_score=round(normalized_risk, 3),
-            confidence=0.88,
+            confidence=None,
+            provenance="Observed",
+            field_provenance={
+                "lexical_metrics": "Observed",
+                "keyword_brand_heuristic": "Inferred"
+            },
             findings=findings,
             raw_metrics={
                 "url_length": url_len,

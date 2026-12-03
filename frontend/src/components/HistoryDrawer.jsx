@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import { X, Clock, ArrowRight, Search, ShieldAlert, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 export default function HistoryDrawer({ isOpen, onClose, investigations, onSelectInvestigation }) {
-  if (!isOpen) return null;
-
   const [query, setQuery] = useState('');
+
+  if (!isOpen) return null;
 
   const filtered = (investigations || []).filter((inv) => {
     if (!query.trim()) return true;
@@ -69,11 +69,14 @@ export default function HistoryDrawer({ isOpen, onClose, investigations, onSelec
             filtered.map((inv) => {
               const isMal = inv.overall_verdict === 'MALICIOUS';
               const isSusp = inv.overall_verdict === 'SUSPICIOUS';
+              const isInsuff = inv.overall_verdict === 'INSUFFICIENT_EVIDENCE';
 
               const verdictBadgeBg = isMal
                 ? 'var(--red)'
                 : isSusp
                 ? 'var(--amber)'
+                : isInsuff
+                ? 'var(--brick)'
                 : 'var(--green)';
 
               const verdictTextColor = isSusp ? 'var(--ink)' : 'var(--cream)';

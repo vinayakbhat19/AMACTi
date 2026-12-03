@@ -4,7 +4,11 @@ from backend.app.models.schemas import AgentEvidence, MitreTechnique
 
 class ThreatIntelAgent(BaseAgent):
     def __init__(self):
-        super().__init__(agent_id="threat_intel", agent_name="Threat Intelligence & MITRE ATT&CK Agent")
+        super().__init__(
+            agent_id="threat_intel",
+            agent_name="Threat Intelligence & MITRE ATT&CK Agent",
+            default_source="engine:mitre_heuristic_mapper"
+        )
         self.attack_catalog = [
             MitreTechnique(
                 id="T1566.002",
@@ -43,6 +47,7 @@ class ThreatIntelAgent(BaseAgent):
         mapped_techniques: List[Dict[str, str]] = []
         risk_points = 0.0
 
+        demo_mode = bool(context.get("demo_mode", False))
         clean_domain = domain.lower()
         is_known_benign = any(clean_domain.endswith(d) for d in [
             "google.com", "google.co.in", "onlinesbi.sbi", "sbi.co.in", "hdfcbank.com",
@@ -50,36 +55,44 @@ class ThreatIntelAgent(BaseAgent):
         ])
 
         if is_known_benign:
-            findings.append("No active MITRE ATT&CK techniques or known threat actor signatures matched.")
-            threat_actor = "None (Legitimate Infrastructure)"
-            campaign_tag = "N/A"
+            findings.append("No active MITRE ATT&CK techniques matched by heuristic rules.")
+            threat_actor = "None (Simulated Benign Baseline)" if demo_mode else None
+            campaign_tag = "N/A (Demo)" if demo_mode else None
             risk_points = 0.0
+            provenance = "Inferred"
+            feed_provenance = "Simulated" if demo_mode else "Unavailable"
         else:
             is_phish = any(w in target_url.lower() for w in [
                 "sbi", "upi", "paytm", "kyc", "otp", "verify", "update", "refund", "claim", "pan", "bank"
             ])
 
             if is_phish:
-                # Add MITRE techniques
                 for t in self.attack_catalog:
                     mapped_techniques.append(t.model_dump())
 
-                threat_actor = "UNC-FinPhish-India (Financially Motivated Threat Actor)"
-                campaign_tag = "Operation Fake-KYC-Harvest-2026"
-
-                findings.append(f"Mapped to MITRE T1566.002 (Spearphishing Link) & T1583.001 (Acquire Domains).")
-                findings.append(f"Infrastructure pattern corresponds to known threat cluster: '{threat_actor}'.")
-                findings.append(f"Campaign attribution signature: '{campaign_tag}'.")
-                findings.append("Detected Credential & OTP harvesting targeting Indian retail banking and UPI payment ecosystems.")
+                if demo_mode:
+                    threat_actor = "UNC-FinPhish-India (Simulated Demo Actor)"
+                    campaign_tag = "Operation Fake-KYC-Harvest-2026 (Demo)"
+                    provenance = "Simulated"
+                    feed_provenance = "Simulated"
+                    findings.append("[SIMULATED DEMO] Synthetic actor attribution & MITRE ATT&CK pattern mapping.")
+                else:
+                    threat_actor = None
+                    campaign_tag = None
+                    provenance = "Inferred"
+                    feed_provenance = "Unavailable"
+                    findings.append("Mapped heuristically to MITRE T1566.002 (Spearphishing Link) & T1583.001 (Acquire Domains) based on URL keywords.")
+                    findings.append("Live threat-actor attribution feed unavailable; no verified CTI cluster lookup performed.")
                 risk_points = 0.85
             else:
-                # General unclassified domain
                 t = self.attack_catalog[4]  # Web Protocols
                 mapped_techniques.append(t.model_dump())
-                threat_actor = "Uncorrelated Activity"
-                campaign_tag = "Standard Web Traffic"
-                findings.append("General web traffic protocol detected; no specific actor cluster matched.")
+                threat_actor = "Uncorrelated Activity (Demo)" if demo_mode else None
+                campaign_tag = "Standard Web Traffic (Demo)" if demo_mode else None
+                findings.append("General web protocol baseline; no MITRE phishing keywords matched.")
                 risk_points = 0.20
+                provenance = "Inferred"
+                feed_provenance = "Simulated" if demo_mode else "Unavailable"
 
         normalized_risk = min(1.0, max(0.0, risk_points))
         if normalized_risk >= 0.65:
@@ -94,7 +107,12 @@ class ThreatIntelAgent(BaseAgent):
             agent_name=self.agent_name,
             verdict=verdict,
             risk_score=round(normalized_risk, 3),
-            confidence=0.88,
+            confidence=None,
+            provenance=provenance,
+            field_provenance={
+                "mitre_mapping": provenance,
+                "threat_actor_feed": feed_provenance
+            },
             findings=findings,
             raw_metrics={
                 "threat_actor": threat_actor,

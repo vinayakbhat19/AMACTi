@@ -49,3 +49,31 @@ def test_feature_extraction():
     assert risk_prob >= 0.70  # Should be flagged high risk
     assert 0.0 <= confidence <= 1.0
     assert len(factors) > 0
+
+
+@pytest.mark.asyncio
+async def test_phase6_offline_replay_evaluation_suite():
+    from backend.app.benchmarks.offline_eval_suite import (
+        load_replay_corpus,
+        verify_corpus_isolation_and_no_label_leakage,
+        run_offline_evaluation_suite,
+    )
+
+    corpus = load_replay_corpus()
+    isolation = verify_corpus_isolation_and_no_label_leakage(corpus)
+    assert isolation["passed"] is True
+    assert isolation["label_leakage_cases"] == []
+    assert isolation["domain_overlap"] == []
+    assert isolation["campaign_overlap"] == []
+    assert isolation["chronological_split_valid"] is True
+
+    result = await run_offline_evaluation_suite()
+    gates = result["regression_gates"]
+    assert gates["all_passed"] is True
+    assert result["retrieval_quality"]["simulated_leak_count"] == 0
+    assert result["answer_quality"]["score_math_valid_rate"] == 1.0
+    assert result["answer_quality"]["citation_valid_rate"] == 1.0
+    assert result["verdict_quality_eval_split"]["benign_lookalike_fpr"] == 0.0
+    assert result["workflow_quality"]["total_duplicate_calls"] == 0
+    assert len(result["model_comparison"]) == 3
+

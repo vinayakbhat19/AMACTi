@@ -1,12 +1,18 @@
 import re
 import datetime
-from typing import Dict, Any, List, Tuple
+import httpx
+from typing import Dict, Any, List, Tuple, Optional
 from backend.app.agents.base import BaseAgent
+from backend.app.config import settings
 from backend.app.models.schemas import AgentEvidence
 
 class DomainIntelAgent(BaseAgent):
     def __init__(self):
-        super().__init__(agent_id="domain_intel", agent_name="Domain Intelligence & Typosquatting Agent")
+        super().__init__(
+            agent_id="domain_intel",
+            agent_name="Domain Intelligence & Typosquatting Agent",
+            default_source="sensor:domain_typosquat_whois"
+        )
         self.monitored_brands = {
             "sbi": {"official": ["onlinesbi.sbi", "sbi.co.in", "bank.sbi"], "brand": "State Bank of India"},
             "onlinesbi": {"official": ["onlinesbi.sbi", "sbi.co.in"], "brand": "State Bank of India"},
@@ -18,6 +24,7 @@ class DomainIntelAgent(BaseAgent):
             "gpay": {"official": ["google.com", "pay.google.com"], "brand": "Google Pay"},
             "google": {"official": ["google.com", "google.co.in"], "brand": "Google LLC"},
             "paypal": {"official": ["paypal.com"], "brand": "PayPal Inc"},
+            "amazon": {"official": ["amazon.com", "amazon.in"], "brand": "Amazon Inc"},
             "microsoft": {"official": ["microsoft.com", "live.com"], "brand": "Microsoft Corp"},
             "incometax": {"official": ["incometax.gov.in"], "brand": "Income Tax Department of India"},
             "uidai": {"official": ["uidai.gov.in"], "brand": "UIDAI / Aadhaar"}
@@ -65,6 +72,76 @@ class DomainIntelAgent(BaseAgent):
 
         return False, "", "NO_SQUATTING", 0.0
 
+    async def _query_rdap_domain(self, clean_domain: str) -> Optional[Dict[str, Any]]:
+        """Query IETF/ICANN public RDAP JSON API for observed registrar, country & registration age."""
+        if not settings.ENABLE_LIVE_INTERNET_TOOLS:
+            return None
+        from backend.app.services.browser_service import validate_outbound_browser_target
+
+        host = clean_domain.split(":")[0].strip().lower()
+        labels = [lbl for lbl in host.split(".") if lbl]
+        if len(labels) < 2:
+            return None
+        candidates = [host]
+        if len(labels) > 2:
+            candidates.append(".".join(labels[-2:]))
+
+        async with httpx.AsyncClient(timeout=3.5, follow_redirects=True) as client:
+            for candidate in candidates:
+                ok, _, _ = validate_outbound_browser_target(f"https://{candidate}")
+                if not ok:
+                    continue
+                try:
+                    resp = await client.get(
+                        f"https://rdap.org/domain/{candidate}",
+                        headers={"Accept": "application/rdap+json, application/json"},
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    data = resp.json()
+                    reg_date_str = None
+                    for ev in data.get("events") or []:
+                        if isinstance(ev, dict) and ev.get("eventAction") == "registration":
+                            reg_date_str = ev.get("eventDate")
+                            break
+                    age_days = None
+                    if reg_date_str:
+                        try:
+                            dt = datetime.datetime.fromisoformat(str(reg_date_str).replace("Z", "+00:00"))
+                            now_utc = datetime.datetime.now(datetime.timezone.utc)
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=datetime.timezone.utc)
+                            age_days = max(0, (now_utc - dt).days)
+                        except Exception:
+                            pass
+                    registrar_name = None
+                    for ent in data.get("entities") or []:
+                        if not isinstance(ent, dict):
+                            continue
+                        roles = [str(r).lower() for r in (ent.get("roles") or [])]
+                        if "registrar" in roles:
+                            vcard = ent.get("vcardArray") or []
+                            if isinstance(vcard, list) and len(vcard) >= 2 and isinstance(vcard[1], list):
+                                for item in vcard[1]:
+                                    if isinstance(item, list) and len(item) >= 4 and item[0] == "fn":
+                                        registrar_name = str(item[3])
+                                        break
+                            if not registrar_name and ent.get("handle"):
+                                registrar_name = str(ent["handle"])
+                            if registrar_name:
+                                break
+                    country = data.get("country") or (data.get("port43") and None)
+                    return {
+                        "domain": candidate,
+                        "domain_age_days": age_days,
+                        "registrar": registrar_name,
+                        "country": country,
+                        "status": list(data.get("status") or [])[:4],
+                    }
+                except Exception as exc:
+                    self.logger.debug(f"RDAP query failed for {candidate}: {exc}")
+        return None
+
     async def analyze(self, target_url: str, domain: str, context: Dict[str, Any]) -> AgentEvidence:
         findings: List[str] = []
         risk_points = 0.0
@@ -83,6 +160,8 @@ class DomainIntelAgent(BaseAgent):
             "icicibank.com", "github.com", "microsoft.com", "gov.in", "nic.in"
         ])
 
+        demo_mode = bool(context.get("demo_mode", False))
+
         # Check if domain resolves in DNS
         import socket
         dns_failed = False
@@ -91,34 +170,58 @@ class DomainIntelAgent(BaseAgent):
         except Exception:
             dns_failed = True
 
-        if is_known_benign:
-            domain_age_days = 4250
-            registrar = "MarkMonitor Inc. / National Informatics Centre"
-            country = "IN"
-            findings.append("Verified enterprise infrastructure with long-standing operational history (>10 years).")
-            risk_points = max(0.0, risk_points - 0.7)
-        elif dns_failed:
-            domain_age_days = 0
-            registrar = "UNREGISTERED / NO DNS (NXDOMAIN)"
-            country = "UNKNOWN"
-            findings.append(f"Domain '{clean_domain}' failed DNS lookup (NXDOMAIN). It does not have active registry delegations.")
-            findings.append("High-risk ghost domain: Non-existent hostname used in dead lure links or typo baiting.")
+        domain_age_days = None
+        registrar = None
+        country = None
+        whois_provenance = "Unavailable"
+
+        if dns_failed:
+            findings.append(f"Domain '{clean_domain}' failed DNS lookup (NXDOMAIN). No active DNS delegation observed; WHOIS registration was not queried.")
             risk_points += 0.60
-        else:
-            # Check domain indicators
-            has_phish_words = any(w in clean_domain for w in ["kyc", "verify", "update", "login", "reward", "refund", "claim"])
-            if has_phish_words:
-                domain_age_days = 6  # newly created domain
-                registrar = "NiceNIC LLC / PublicDomainRegistry (Bulletproof)"
-                country = "RU"
-                findings.append(f"Domain registered only {domain_age_days} days ago — typical for disposable phishing infrastructure.")
-                risk_points += 0.40
-                findings.append("Registrar employs WHOIS privacy proxy to mask registrant identity.")
-                risk_points += 0.20
+            whois_provenance = "Unavailable"
+        elif demo_mode:
+            whois_provenance = "Simulated"
+            if is_known_benign:
+                domain_age_days = 4250
+                registrar = "MarkMonitor Inc. / National Informatics Centre (Demo)"
+                country = "IN"
+                findings.append("[SIMULATED DEMO] Enterprise WHOIS history placeholder (>10 years).")
+                risk_points = max(0.0, risk_points - 0.7)
             else:
-                domain_age_days = 210
-                registrar = "GoDaddy.com LLC"
-                country = "US"
+                has_phish_words = any(w in clean_domain for w in ["kyc", "verify", "update", "login", "reward", "refund", "claim"])
+                if has_phish_words:
+                    domain_age_days = 6
+                    registrar = "Simulated Disposable Registrar (Demo)"
+                    country = "UNKNOWN"
+                    findings.append(f"[SIMULATED DEMO] Domain age simulated at {domain_age_days} days for demonstration.")
+                    risk_points += 0.40
+                else:
+                    domain_age_days = 210
+                    registrar = "Simulated Registrar (Demo)"
+                    country = "UNKNOWN"
+        else:
+            rdap_info = await self._query_rdap_domain(clean_domain)
+            if rdap_info and (rdap_info.get("domain_age_days") is not None or rdap_info.get("registrar")):
+                domain_age_days = rdap_info.get("domain_age_days")
+                registrar = rdap_info.get("registrar")
+                country = rdap_info.get("country")
+                whois_provenance = "Observed"
+                age_note = f"{domain_age_days} days old" if domain_age_days is not None else "age unknown"
+                findings.append(
+                    f"RDAP live lookup for '{rdap_info['domain']}': registrar='{registrar or 'Unknown'}', {age_note}."
+                )
+                if domain_age_days is not None and domain_age_days < 30:
+                    findings.append(f"Newly registered domain ({domain_age_days} days old) increases phishing likelihood.")
+                    risk_points += 0.35
+                elif is_known_benign or (domain_age_days is not None and domain_age_days >= 365 and not is_squatting):
+                    risk_points = max(0.0, risk_points - 0.25)
+            elif is_known_benign:
+                findings.append("Domain matches local known-benign allowlist heuristic; RDAP registration lookup skipped/unavailable.")
+                risk_points = max(0.0, risk_points - 0.7)
+            else:
+                findings.append(
+                    "WHOIS/RDAP registration lookup unavailable (public RDAP returned no record or live internet tools disabled)."
+                )
 
         normalized_risk = min(1.0, max(0.0, risk_points))
         if normalized_risk >= 0.65:
@@ -128,17 +231,26 @@ class DomainIntelAgent(BaseAgent):
         else:
             verdict = "BENIGN"
 
+        overall_provenance = "Simulated" if (demo_mode and whois_provenance == "Simulated") else "Inferred"
+
         return AgentEvidence(
             agent_id=self.agent_id,
             agent_name=self.agent_name,
             verdict=verdict,
             risk_score=round(normalized_risk, 3),
-            confidence=0.86,
+            confidence=None,
+            provenance=overall_provenance,
+            field_provenance={
+                "dns_lookup": "Observed",
+                "brand_squatting": "Inferred",
+                "whois": whois_provenance
+            },
             findings=findings,
             raw_metrics={
                 "domain_age_days": domain_age_days,
                 "registrar": registrar,
                 "country": country,
+                "whois_status": whois_provenance.upper(),
                 "is_squatting": is_squatting,
                 "impersonated_brand": brand_name,
                 "squatting_technique": squat_type

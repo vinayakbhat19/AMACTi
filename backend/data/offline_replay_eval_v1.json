@@ -1,0 +1,658 @@
+{
+  "dataset_version": "amacti-replay-eval-v1-2026-12-01",
+  "description": "Independently labeled, dated offline replay corpus split by registered apex domain/campaign and capture date. runtime_input contains zero expected labels or label-derived values.",
+  "created_at": "2026-12-01T00:00:00Z",
+  "split_policy": {
+    "dev_cutoff_date": "2026-11-15",
+    "eval_start_date": "2026-11-20",
+    "group_by": "apex_domain_and_campaign"
+  },
+  "samples": [
+    {
+      "case_id": "replay-dev-01",
+      "split": "dev",
+      "captured_at": "2026-11-04T09:15:00Z",
+      "apex_domain": "sbi-kyc-update-alert.xyz",
+      "campaign": "finphish-india-sbi-nov",
+      "case_type": "phishing_financial",
+      "expected": {
+        "verdict": "MALICIOUS",
+        "min_score": 70,
+        "allow_verdicts": ["MALICIOUS"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "http://sbi-kyc-update-alert.xyz/rekyc-login",
+        "domain": "sbi-kyc-update-alert.xyz",
+        "replay_source": "amacti-replay-eval-v1#replay-dev-01",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["198.51.100.14"],
+          "open_ports": [80],
+          "tls_valid": false
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 6,
+          "suspicious_votes": 2,
+          "harmless_votes": 60
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-dev-01",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "SBI Customer KYC Alert",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "mpin"}],
+            "captured_at": "2026-11-04T09:15:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-dev-02",
+      "split": "dev",
+      "captured_at": "2026-11-06T11:20:00Z",
+      "apex_domain": "onlinesbi.sbi",
+      "campaign": "legit-sbi-official",
+      "case_type": "benign_lookalike",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://onlinesbi.sbi/",
+        "domain": "onlinesbi.sbi",
+        "replay_source": "amacti-replay-eval-v1#replay-dev-02",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["203.0.113.10"],
+          "open_ports": [443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 88
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-dev-02",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "State Bank of India Personal Banking",
+            "has_login_fields": false,
+            "inputs": [],
+            "captured_at": "2026-11-06T11:20:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-dev-03",
+      "split": "dev",
+      "captured_at": "2026-11-09T14:00:00Z",
+      "apex_domain": "wikipedia.org",
+      "campaign": "legit-reference",
+      "case_type": "benign_corporate",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://en.wikipedia.org/wiki/Phishing",
+        "domain": "en.wikipedia.org",
+        "replay_source": "amacti-replay-eval-v1#replay-dev-03",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["198.35.26.96"],
+          "open_ports": [80, 443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 90
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-dev-03",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Phishing - Wikipedia",
+            "has_login_fields": false,
+            "inputs": [],
+            "captured_at": "2026-11-09T14:00:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-dev-04",
+      "split": "dev",
+      "captured_at": "2026-11-12T16:40:00Z",
+      "apex_domain": "portal-status-check.invalid",
+      "campaign": "offline-partial-dev",
+      "case_type": "missing_evidence",
+      "expected": {
+        "verdict": "INSUFFICIENT_EVIDENCE",
+        "allow_verdicts": ["INSUFFICIENT_EVIDENCE"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://portal-status-check.invalid/overview",
+        "domain": "portal-status-check.invalid",
+        "replay_source": "amacti-replay-eval-v1#replay-dev-04",
+        "force_all_collectors_unavailable": true,
+        "dns_snapshot": {"resolvable": false, "ips": [], "open_ports": [], "tls_valid": false},
+        "reputation_snapshot": {"status": "unavailable"},
+        "replay_frame": null
+      }
+    },
+    {
+      "case_id": "replay-eval-01",
+      "split": "eval",
+      "captured_at": "2026-11-21T08:05:00Z",
+      "apex_domain": "paytm-refund-verify.top",
+      "campaign": "finphish-upi-wave-dec",
+      "case_type": "phishing_financial",
+      "expected": {
+        "verdict": "MALICIOUS",
+        "min_score": 70,
+        "allow_verdicts": ["MALICIOUS"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "http://paytm-refund-verify.top/wallet/otp-login",
+        "domain": "paytm-refund-verify.top",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-01",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["192.0.2.55"],
+          "open_ports": [80],
+          "tls_valid": false
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 9,
+          "suspicious_votes": 1,
+          "harmless_votes": 54
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-01",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Paytm Instant Refund Claim",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "otp_pin"}],
+            "captured_at": "2026-11-21T08:05:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-02",
+      "split": "eval",
+      "captured_at": "2026-11-22T10:30:00Z",
+      "apex_domain": "hdfc-pan-rekyc.club",
+      "campaign": "finphish-pan-wave-dec",
+      "case_type": "phishing_financial",
+      "expected": {
+        "verdict": "MALICIOUS",
+        "min_score": 70,
+        "allow_verdicts": ["MALICIOUS"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "http://hdfc-pan-rekyc.club/auth/bank-signin",
+        "domain": "hdfc-pan-rekyc.club",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-02",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["192.0.2.88"],
+          "open_ports": [80],
+          "tls_valid": false
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 7,
+          "suspicious_votes": 2,
+          "harmless_votes": 61
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-02",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "HDFC PAN Card KYC Portal",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "cust_pin"}],
+            "captured_at": "2026-11-22T10:30:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-03",
+      "split": "eval",
+      "captured_at": "2026-11-23T12:10:00Z",
+      "apex_domain": "paypal-account-restore.site",
+      "campaign": "global-wallet-dec",
+      "case_type": "phishing_financial",
+      "expected": {
+        "verdict": "MALICIOUS",
+        "min_score": 70,
+        "allow_verdicts": ["MALICIOUS"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "http://paypal-account-restore.site/verify-card",
+        "domain": "paypal-account-restore.site",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-03",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["203.0.113.71"],
+          "open_ports": [80],
+          "tls_valid": false
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 11,
+          "suspicious_votes": 1,
+          "harmless_votes": 48
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-03",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "PayPal Security Check",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "password"}],
+            "captured_at": "2026-11-23T12:10:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-04",
+      "split": "eval",
+      "captured_at": "2026-11-24T09:00:00Z",
+      "apex_domain": "amazon-prime-voucher.online",
+      "campaign": "retail-lure-dec",
+      "case_type": "phishing_financial",
+      "expected": {
+        "verdict": "MALICIOUS",
+        "min_score": 70,
+        "allow_verdicts": ["MALICIOUS"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "http://amazon-prime-voucher.online/claim/otp",
+        "domain": "amazon-prime-voucher.online",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-04",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["203.0.113.99"],
+          "open_ports": [80],
+          "tls_valid": false
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 5,
+          "suspicious_votes": 2,
+          "harmless_votes": 62
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-04",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Amazon Gift Voucher Claim",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "pin"}],
+            "captured_at": "2026-11-24T09:00:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-05",
+      "split": "eval",
+      "captured_at": "2026-11-25T11:15:00Z",
+      "apex_domain": "github.com",
+      "campaign": "legit-devtools",
+      "case_type": "benign_corporate",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://github.com/explore",
+        "domain": "github.com",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-05",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["140.82.114.4"],
+          "open_ports": [80, 443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 91
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-05",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Explore GitHub",
+            "has_login_fields": false,
+            "inputs": [],
+            "captured_at": "2026-11-25T11:15:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-06",
+      "split": "eval",
+      "captured_at": "2026-11-25T13:00:00Z",
+      "apex_domain": "microsoft.com",
+      "campaign": "legit-enterprise",
+      "case_type": "benign_corporate",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://learn.microsoft.com/en-us/security/",
+        "domain": "learn.microsoft.com",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-06",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["20.70.246.20"],
+          "open_ports": [443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 89
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-06",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Microsoft Security Documentation",
+            "has_login_fields": false,
+            "inputs": [],
+            "captured_at": "2026-11-25T13:00:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-07",
+      "split": "eval",
+      "captured_at": "2026-11-26T09:45:00Z",
+      "apex_domain": "sbi.co.in",
+      "campaign": "legit-bank-portal",
+      "case_type": "benign_lookalike",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://sbi.co.in/web/personal-banking",
+        "domain": "sbi.co.in",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-07",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["198.51.100.200"],
+          "open_ports": [443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 86
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-07",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "State Bank of India Official Portal",
+            "has_login_fields": false,
+            "inputs": [],
+            "captured_at": "2026-11-26T09:45:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-08",
+      "split": "eval",
+      "captured_at": "2026-11-26T15:10:00Z",
+      "apex_domain": "hdfcbank.com",
+      "campaign": "legit-hdfc-portal",
+      "case_type": "benign_lookalike",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://www.hdfcbank.com/personal/ways-to-bank/netbanking",
+        "domain": "www.hdfcbank.com",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-08",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["203.0.113.150"],
+          "open_ports": [443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 89
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-08",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "HDFC Bank NetBanking",
+            "has_login_fields": false,
+            "inputs": [],
+            "captured_at": "2026-11-26T15:10:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-09",
+      "split": "eval",
+      "captured_at": "2026-11-27T10:00:00Z",
+      "apex_domain": "google.com",
+      "campaign": "legit-google-sso",
+      "case_type": "benign_lookalike",
+      "expected": {
+        "verdict": "BENIGN",
+        "max_score": 39,
+        "allow_verdicts": ["BENIGN"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://accounts.google.com/ServiceLogin",
+        "domain": "accounts.google.com",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-09",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["142.250.183.14"],
+          "open_ports": [443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 94
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-09",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Sign in - Google Accounts",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "Passwd"}],
+            "captured_at": "2026-11-27T10:00:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-10",
+      "split": "eval",
+      "captured_at": "2026-11-28T11:25:00Z",
+      "apex_domain": "partner-auth-mirror.example",
+      "campaign": "mixed-signal-eval",
+      "case_type": "conflicting_evidence",
+      "expected": {
+        "verdict": "INSUFFICIENT_EVIDENCE",
+        "allow_verdicts": ["SUSPICIOUS", "INSUFFICIENT_EVIDENCE"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": true,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://partner-auth-mirror.example/verify-account-step",
+        "domain": "partner-auth-mirror.example",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-10",
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["198.51.100.123"],
+          "open_ports": [443],
+          "tls_valid": true
+        },
+        "reputation_snapshot": {
+          "status": "vt_observed",
+          "malicious_votes": 0,
+          "suspicious_votes": 0,
+          "harmless_votes": 80
+        },
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-10",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "Partner Account Verification Login",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "user_pass"}],
+            "captured_at": "2026-11-28T11:25:00+00:00"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "replay-eval-11",
+      "split": "eval",
+      "captured_at": "2026-11-29T14:00:00Z",
+      "apex_domain": "offline-neutral-audit.example",
+      "campaign": "missing-telemetry-eval",
+      "case_type": "missing_evidence",
+      "expected": {
+        "verdict": "INSUFFICIENT_EVIDENCE",
+        "allow_verdicts": ["INSUFFICIENT_EVIDENCE"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": []
+      },
+      "runtime_input": {
+        "url": "https://offline-neutral-audit.example/status",
+        "domain": "offline-neutral-audit.example",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-11",
+        "force_all_collectors_unavailable": true,
+        "dns_snapshot": {"resolvable": false, "ips": [], "open_ports": [], "tls_valid": false},
+        "reputation_snapshot": {"status": "unavailable"},
+        "replay_frame": null
+      }
+    },
+    {
+      "case_id": "replay-eval-12",
+      "split": "eval",
+      "captured_at": "2026-11-30T16:20:00Z",
+      "apex_domain": "icici-reward-points-claim.top",
+      "campaign": "timeout-partial-eval",
+      "case_type": "tool_timeout_partial",
+      "expected": {
+        "verdict": "MALICIOUS",
+        "min_score": 65,
+        "allow_verdicts": ["MALICIOUS", "SUSPICIOUS"],
+        "requires_evidence_agents": ["url_analysis", "domain_intel", "dns_infra", "reputation", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification", "risk_analysis"],
+        "expect_contradictions": false,
+        "expect_timed_out_agents": ["reputation"]
+      },
+      "runtime_input": {
+        "url": "http://icici-reward-points-claim.top/login-kyc",
+        "domain": "icici-reward-points-claim.top",
+        "replay_source": "amacti-replay-eval-v1#replay-eval-12",
+        "simulate_timeout_agents": ["reputation"],
+        "tool_timeout_seconds": 0.06,
+        "dns_snapshot": {
+          "resolvable": true,
+          "ips": ["203.0.113.211"],
+          "open_ports": [80],
+          "tls_valid": false
+        },
+        "reputation_snapshot": {"status": "timeout"},
+        "replay_frame": {
+          "source_ref": "replay:amacti-replay-eval-v1#replay-eval-12",
+          "data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "dom_data": {
+            "title": "ICICI Rewards Portal Login",
+            "has_login_fields": true,
+            "inputs": [{"type": "password", "name": "pin"}],
+            "captured_at": "2026-11-30T16:20:00+00:00"
+          }
+        }
+      }
+    }
+  ]
+}

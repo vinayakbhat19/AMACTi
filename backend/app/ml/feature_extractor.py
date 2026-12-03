@@ -63,37 +63,43 @@ def extract_features_from_evidence(evidence_map: Dict[str, Any]) -> List[float]:
     f_hyphens = float(url_raw.get("hyphen_count", 0))
 
     # 2. Domain features
-    f_domain_age = float(dom_raw.get("domain_age_days", 365))
+    dom_age = dom_raw.get("domain_age_days")
+    f_domain_age = float(dom_age if dom_age is not None else 365)
     f_squatting = 1.0 if dom_raw.get("is_squatting", False) else 0.0
 
     # 3. Reputation features
-    vt = rep_raw.get("virustotal", {})
+    vt = rep_raw.get("virustotal") or {}
     mal = vt.get("malicious", 0)
     tot = max(1, vt.get("total_vendors", 80))
     f_vt_ratio = float(mal) / float(tot)
-    f_abuse_score = float(rep_raw.get("abuseipdb", {}).get("abuse_score", 0)) / 100.0
+    abuse = rep_raw.get("abuseipdb") or {}
+    f_abuse_score = float(abuse.get("abuse_score", 0)) / 100.0
 
     # 4. DNS features
-    f_has_mx = 1.0 if dns_raw.get("has_mx_records", True) else 0.0
-    f_dns_ttl = float(dns_raw.get("dns_ttl", 3600))
-    f_bulletproof = 1.0 if "Bulletproof" in dns_raw.get("asn", "") else 0.0
+    has_mx = dns_raw.get("has_mx_records")
+    f_has_mx = 1.0 if (True if has_mx is None else has_mx) else 0.0
+    dns_ttl = dns_raw.get("dns_ttl")
+    f_dns_ttl = float(dns_ttl if dns_ttl is not None else 3600)
+    f_bulletproof = 1.0 if "Bulletproof" in (dns_raw.get("asn") or "") else 0.0
 
     # 5. Threat Intel
     f_mitre_count = float(len(threat_raw.get("mapped_techniques", [])))
-    f_actor_linked = 1.0 if "UNC" in threat_raw.get("threat_actor", "") or "FinPhish" in threat_raw.get("threat_actor", "") else 0.0
+    f_actor_linked = 1.0 if "UNC" in (threat_raw.get("threat_actor") or "") or "FinPhish" in (threat_raw.get("threat_actor") or "") else 0.0
 
     # 6. Episodic Memory
-    f_mem_similarity = float(mem_raw.get("similarity_score", 0.0))
-    f_mem_nodes = float(mem_raw.get("node_count", 1))
+    f_mem_similarity = float(mem_raw.get("similarity_score", 0.0) or 0.0)
+    f_mem_nodes = float(mem_raw.get("node_count", 1) or 1)
 
     # 7. Visual Analysis
     # Credential harvesting applies when an unauthorized domain presents login/credential forms
-    f_logo_impersonation = 1.0 if not vis_raw.get("domain_brand_match", True) else 0.0
-    f_has_cred_form = 1.0 if (vis_raw.get("has_credential_form", False) and not vis_raw.get("domain_brand_match", True)) else 0.0
+    brand_match = vis_raw.get("domain_brand_match")
+    f_logo_impersonation = 1.0 if brand_match is False else 0.0
+    f_has_cred_form = 1.0 if (vis_raw.get("has_credential_form", False) and brand_match is False) else 0.0
     f_visual_urgency = 1.0 if vis_raw.get("visual_urgency_detected", False) else 0.0
 
     # 8. Debate
-    f_debate_conf = float(deb_ev.get("confidence", 0.85))
+    deb_conf = deb_ev.get("confidence")
+    f_debate_conf = float(deb_conf if deb_conf is not None else 0.0)
 
     return [
         f_url_len,

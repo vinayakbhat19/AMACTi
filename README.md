@@ -1,210 +1,172 @@
-# AMACTI: Autonomous Multi-Agent Cyber Threat Intelligence System
+# AMACTI: Automated Multi-Agent Cyber Threat Intelligence Prototype
 
-> **Final Year Major Project — Artificial Intelligence & Machine Learning (AIML)**  
-> *A LangGraph-orchestrated team of 9 AI agents that investigates suspicious URLs and domains using parallel evidence collection, episodic memory, visual brand analysis, and adversarial debate verification.*
-
----
-
-## 🚀 Key Highlights & Novel Contributions
-
-1. **Google Gemini Multimodal Vision & FastMCP Tool Calling (★ Novel)**  
-   Powered by Google Gemini (`gemini-2.5-flash`), natively bound to standard **Model Context Protocol (MCP 2.x)** tools (`dns_lookup`, `whois_lookup`, `visual_inspect_url`, `threat_reputation_lookup`). Incorporates isolated Playwright Headless Chromium for real-time visual brand impersonation and DOM credential harvesting analysis.
-2. **Animated Virtual SOC Office Floorplan UI (★ Novel)**  
-   Real-time multi-agent office environment where 9 animated specialist characters live and collaborate. When a URL is submitted, the alarm sounds, Chief Orchestrator summons the team to the central War Room for a briefing, agents walk back to their desks, exchange flying evidence dossiers, deliberate in the adversarial tribunal chamber, and pop up the final report.
-3. **Adversarial Debate Verification Tribunal (★ Novel)**  
-   Solves the critical industry issue of SOC alert fatigue and false positives. Two adversarial LLM sub-agents (*Prosecutor / Malicious Advocate* vs *Defender / Benign Advocate*) cross-examine collected telemetry before the *Chief Arbiter* reaches a calibrated consensus verdict.
-4. **Episodic Threat Graph Memory (★ Novel)**  
-   Backed by Neo4j graph storage (with embedded fallback), linking current indicators to historical campaigns, shared bulletproof hosting subnets, disposable registrars, and threat actors across time.
-5. **India-CTI Benchmark Dataset v1.0**  
-   Curated corpus of UPI payment frauds, banking clone URLs, KYC scams, and benign benchmarks with a 24-dimensional feature vector and ML risk classifier.
-6. **STIX 2.1 & TAXII 2.1 Standard Compliance**  
-   Exports standards-compliant STIX 2.1 JSON intelligence bundles ready for ingestion into SIEMs (Splunk, Elastic, Sentinel) and MISP.
+> **Academic / Engineering Prototype — AI & Cybersecurity Triage**  
+> *An asynchronous FastAPI multi-agent pipeline and React 3D virtual SOC office interface that inspects submitted URLs/domains using lexical analysis, socket/TLS probes, optional VirusTotal/Playwright/LLM enrichment, rule-based risk synthesis, and STIX 2.1 export.*
 
 ---
 
-## 🏛️ System Architecture
+## Key Capabilities & Runtime Architecture Status
 
-```
+1. **Async Multi-Wave Orchestrator (`backend/app/orchestrator/graph.py`)**  
+   Executes a bounded-concurrency Python `asyncio` pipeline (`MAX_CONCURRENT_WORKERS=4`, `TOOL_TIMEOUT_SECONDS=10s`, `INVESTIGATION_TIMEOUT_SECONDS=45s`): Stage 1 parallel collectors (`asyncio.gather` across URL, Domain, Reputation, DNS/TLS, Threat Intel, and Visual Browser pipeline) -> Stage 2 upstream-dependent enrichment (`EpisodicMemory`, single primary advisory `ModelGateway` call, `DebateVerification` reusing primary synthesis) -> Stage 3 deterministic `RiskAnalysisAgent` preserving partial/timed-out evidence safely.
+   - *Implementation note*: While `langchain`, `langchain-core`, `langgraph`-adjacent patterns, and `backend/app/mcp/` exist as auxiliary modules, the active runtime investigation path uses the direct `asyncio` orchestrator rather than a LangGraph runtime graph or autonomous external MCP probing.
+2. **Real Versioned WebSocket Execution Stream (`backend/app/services/stream_events.py`)**  
+   Streams sanitized `schema_version = "3.0"` events (`investigation_started`, `agent_started`, `tool_started`, `tool_completed`/`tool_failed`, `evidence_collected`, `score_updated`, `report_completed`, `persistence_failed`, `investigation_cancelled`, `investigation_timed_out`) over `/ws/investigate` directly into the React dashboard (`streamReducer.js`, `LiveStreamPanel.jsx`, `VisualPreview.jsx`), with clean REST fallback (`POST /api/investigate`).
+3. **Evidence Provenance, Recomputable Scoring & `Insufficient Evidence` Gating**  
+   Every finding carries `evidence_id`, `agent_id`, `source`, `source_ref`, `collected_at`, `status` (`completed`/`partial`/`timed_out`/`failed`), concise `AgentSummary`, and provenance (`Observed`, `Inferred`, `Simulated`, `Unavailable`). `ScoreExplanation` exposes `base_score + sum(delta_points)` -> cap/round -> verdict thresholds (`BENIGN`, `SUSPICIOUS`, `MALICIOUS`, `INSUFFICIENT_EVIDENCE`) with contradictory-signal and 3-bucket attribution (`affected_score`, `context_only`, `no_effect`). `ModelGateway` explicitly records `status`, `failure_reason`, `fallback_outcome`, and `affects_verdict = False`.
+4. **Controlled Evidence-Only Visual Inspector & Isolated Worker (`backend/app/services/browser_worker.py`)**  
+   Live external Playwright capture is **disabled by default** (`ENABLE_PLAYWRIGHT=false`, `PLAYWRIGHT_ISOLATED_SANDBOX_ENABLED=false`) and gated by outbound IP/DNS SSRF filtering (`validate_outbound_browser_target`) and isolated subprocess execution (`browser_worker.py` with secret-stripped env + CPU/timeout caps). `VisualPreview` displays server-captured PNGs, explicitly labeled replay/fixture frames, or `"Capture unavailable"` alongside capture time, status, and linked `evidence_id`—never live iframes or clickable submitted URLs.
+5. **Security Controls, STIX 2.1 Validation & TAXII 2.1 Scoping**  
+   REST & WebSocket paths enforce fail-closed Bearer authentication (`AMACTI_API_TOKEN`, `AMACTI_ADMIN_TOKEN`, `AMACTI_AUTH_TOKENS`), per-caller investigation/report ownership checks, sliding-window per-principal rate limits (`RATE_LIMIT_INVESTIGATE_PER_MIN`), admin-only gateway controls with memory-only key updates (no `.env` writes) and cross-tenant log redaction, STIX pattern literal escaping + `validate_stix_bundle()`, and TAXII 2.1 scoping excluding simulated `demo_mode` scans.
+
+---
+
+## System Architecture (Executable Runtime)
+
+```text
 ┌────────────────────────────────────────────────────────────────────────┐
-│                        React + Tailwind Dashboard                       │
-│      (URL Submission, Real-time Pipeline Stream, STIX 2.1 Exporter)    │
+│                     React 18 + Vite Dashboard (UI)                     │
+│  WebSocket /ws/investigate (schema v3.0) + REST /api/investigate       │
+│  Stream-driven 3D SOC Office • VisualPreview • Score Attribution       │
 └───────────────────────────────────┬────────────────────────────────────┘
-                                    │ HTTP REST / WebSockets
+                                    │ Auth (Bearer) • WS v3.0 / HTTP
 ┌───────────────────────────────────▼────────────────────────────────────┐
 │                           FastAPI API Layer                             │
-│     (/api/investigate, /ws/investigate, /api/feedback, /taxii2/...)    │
+│  /api/investigate, /api/investigations, /api/feedback, /api/taxii2/... │
+│  /health/live • /health/ready • Admin Gateway Controls • Rate Limits   │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                   LangGraph Multi-Agent Orchestrator                   │
+│         Bounded Async InvestigationOrchestrator (limit=4, 45s)         │
 │                                                                        │
-│   Wave 1: Parallel Evidence Gathering                                  │
-│   ├── [Agent 1] URL Lexical & Entropy Analysis (Shannon entropy, TLD)  │
-│   ├── [Agent 2] Domain Intelligence (WHOIS age, typosquatting edit-dist)│
-│   ├── [Agent 3] Multi-Vendor Reputation (VirusTotal, AbuseIPDB)        │
-│   ├── [Agent 4] DNS & Infrastructure (MX presence, ASN, Fast-Flux TTL) │
-│   ├── [Agent 5] Threat Intel (MITRE ATT&CK T1566.002, T1583.001)       │
-│   └── [Agent 7] Visual Brand Impersonation (★) (DOM forms, logo spoof) │
+│   Stage 1: Parallel Collectors (10s per-tool deadline, semaphore=4)    │
+│   ├── [UrlAnalysisAgent]      Observed lexical/entropy + keyword rules │
+│   ├── [DomainIntelAgent]      Observed DNS check + squatting heuristic │
+│   ├── [ReputationAgent]       Observed VirusTotal (when key set) / N/A │
+│   ├── [DnsInfrastructureAgent] Observed socket DNS/ports/TLS; ASN=N/A  │
+│   ├── [ThreatIntelAgent]      Inferred URL-keyword -> MITRE mapping    │
+│   └── [VisualPipeline]        Isolated worker / replay / disabled -> VLM│
 │                                                                        │
-│   Wave 2: Episodic Correlation & Graph Recall                          │
-│   └── [Agent 6] Episodic Threat Memory (★) (Neo4j graph recall)        │
+│   Stage 2: Dependent Enrichment & Single Primary Model Synthesis       │
+│   ├── [EpisodicMemoryAgent]   Unavailable unless Neo4j or demo_mode    │
+│   ├── [ModelGateway]          1 primary advisory call (affects_verdict=False)│
+│   └── [DebateVerificationAgent] Reuses primary synthesis / demo/Unavail│
 │                                                                        │
-│   Wave 3: Adversarial Verification Tribunal                            │
-│   └── [Agent 8] Adversarial Debate Layer (★) (Prosecutor vs Defender)  │
-│                                                                        │
-│   Wave 4: Synthesis & Risk Quantification                              │
-│   └── [Agent 9] Risk Correlator & ML Model (XGBoost 24-dim feature)    │
+│   Stage 3: Rule-Based Synthesis                                         │
+│   └── [RiskAnalysisAgent]     ScoreExplanation + 5-channel sufficiency │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                        Data & Knowledge Layer                          │
-│      PostgreSQL (Investigations) • Neo4j (Graph) • India-CTI Dataset    │
+│                          Persistence Layer                             │
+│   SQLite default (amacti.db, 15-scan retention) + India-CTI JSON seed  │
+│   (Optional PostgreSQL & Neo4j in docker-compose.yml; not auto-started)│
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 🤖 The 9 Specialized AI Agents
+## Agent & Runtime Provenance Summary
 
-| # | Agent Name | Core Responsibilities |
+| Agent / Module | Runtime Mechanism | Live Provenance |
 |---|---|---|
-| **1** | **URL Structure & Lexical Agent** | Shannon entropy calculations, TLD classification (`.xyz`, `.top`, `.buzz`), path depth, token obfuscation, IP-in-URL detection, homoglyphs. |
-| **2** | **Domain Intelligence Agent** | WHOIS registration date, domain age in days, registrar classification, Damerau-Levenshtein typosquatting distance to top banking & payment brands. |
-| **3** | **Reputation Check Agent** | Multi-vendor threat scoring querying VirusTotal, AbuseIPDB, and Google Safe Browsing telemetry with heuristic normalization. |
-| **4** | **DNS & Infrastructure Agent** | Resolves A/MX/NS/TXT records, checks for missing MX records (high-confidence phishing signal), ASN origin, and fast-flux TTL evasion. |
-| **5** | **Threat Intelligence Agent** | Maps observed indicators to MITRE ATT&CK Enterprise matrix (`T1566.002`, `T1583.001`, `T1608.005`, `T1071.001`, `T1598`) and actor signatures. |
-| **6** | **Episodic Memory Agent (★ Novel)** | Graph database engine in Neo4j; indexes past investigations and calculates infrastructure overlap against active campaigns (e.g. *Operation Fake-UPI-2026*). |
-| **7** | **Visual Analysis Agent (★ Novel)** | Headless inspection checking DOM structure, brand logos vs hostname mismatch, credential input fields (`UPI PIN`, `Password`, `OTP`), and urgency banners. |
-| **8** | **Debate / Verification Layer (★ Novel)** | Adversarial tribunal: *Prosecutor* (builds case for malicious intent), *Defender* (identifies innocent explanations), and *Chief Arbiter* (synthesizes consensus). |
-| **9** | **Risk Correlator & ML Classifier** | Extracts 24-dimensional feature vector, evaluates trained ML risk model, computes 0-100 score, assigns Risk Tier (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`), and generates STIX 2.1 bundle. |
+| **UrlAnalysisAgent** | Shannon entropy, URL/path length, TLD, IP check, keyword rules | `Observed` (lexical) / `Inferred` (keywords) |
+| **DomainIntelAgent** | `socket.getaddrinfo` + Levenshtein/compound brand heuristic (no live WHOIS client) | `Observed` (DNS) / `Inferred` (squatting) / `Unavailable` (WHOIS) |
+| **ReputationAgent** | VirusTotal v3 API when `VIRUSTOTAL_API_KEY` is set; otherwise `UNAVAILABLE` (no AbuseIPDB/Safe Browsing) | `Observed` (VT) or `Unavailable` |
+| **DnsInfrastructureAgent** | Real `socket.getaddrinfo`, TCP ports `80`/`443`, TLS socket check (no ASN/MX/TTL/NS lookup) | `Observed` (DNS/TCP/TLS) / `Unavailable` (ASN/MX/TTL) |
+| **ThreatIntelAgent** | Heuristic URL keyword mapping to MITRE ATT&CK entries | `Inferred` (no live actor attribution feed) |
+| **EpisodicMemoryAgent** | Current-scan structural node list; Neo4j recall unavailable unless wired (`demo_mode` enables synthetic graph) | `Unavailable` (live) / `Simulated` (demo) |
+| **VisualAnalysisAgent** | Playwright Chromium capture/DOM inspection + optional Gemini Vision | `Observed` (capture/DOM) / `Inferred` (Gemini) / `Unavailable` |
+| **DebateVerificationAgent** | Deterministic Prosecutor/Defender/Arbiter template output | `Simulated` |
+| **RiskAnalysisAgent** | Rule-based weighted matrix + 5-channel sufficiency gate (`INSUFFICIENT_EVIDENCE` fallback). Does **not** call `ml/model.py` or `ModelGateway`. | `Inferred` (rules) / `Observed` (sensor coverage) |
 
 ---
 
-## 📊 India-CTI Benchmark Evaluation Results
+## Synthetic Regression Check (`ml/train.py`)
 
-The evaluation model was benchmarked on the comprehensive **India-CTI Benchmark Dataset v2.0** (`backend/data/india_cti_dataset.json`), containing **500 verified samples for each of the 5 specific Indian threat domains** (2,500 total samples), partitioned strictly into **250 for training** and **250 for hold-out testing** per domain:
+`backend/app/ml/train.py` runs an offline **synthetic fixture regression check** against `backend/data/india_cti_dataset.json` (**2,500** synthetically generated URL records: `1,250` `train` and `1,250` `test` across `BANKING`, `UPI`, `GOVT`, `TELECOM`, and `ECOMMERCE_LOGISTICS`).
 
-```text
-====================================================================
-    AMACTI INDIA-CTI BENCHMARK TRAINING & EVALUATION REPORT
-    Target Domain Filter: ALL (2,500 Records)
-====================================================================
-Total Dataset Records: 2,500
-  ├─ Training Samples: 1,250 (250 per domain strictly for model training)
-  └─ Testing Samples:  1,250 (250 per domain strictly for hold-out evaluation)
---------------------------------------------------------------------
+- **Why it prints 100.00%**: `build_mock_evidence_for_sample()` derives ~20 of the 24 mock feature values directly from each record's ground-truth `label`, and evaluates the fixed linear formula in [`backend/app/ml/model.py`](file:///Users/vinayakbhat/Documents/DOCS/ams/backend/app/ml/model.py) (which has no `.fit()` training step).
+- **What it establishes**: Only that the synthetic fixture pipeline and `extract_features_from_evidence` / `predict_risk` interface execute deterministically without regressions. It does **not** measure real-world phishing detection and does **not** exercise the runtime `RiskAnalysisAgent` verdict path.
 
-[PHASE 1] TRAINING & CALIBRATION (250 samples per domain)
-  Processed 1,250 training samples.
-  Train Accuracy:  100.00%
-  Train Precision: 100.00%
-  Train Recall:    100.00%
-  Train F1-Score:  100.00%
-  Confusion: TP=625, FP=0, TN=625, FN=0
-
-[PHASE 2] INDEPENDENT TESTING (250 samples per domain)
-  Evaluated 1,250 unseen hold-out samples.
-  Test Accuracy:   100.00%
-  Test Precision:  100.00%
-  Test Recall:     100.00%
-  Test F1-Score:   100.00%
-  Confusion: TP=625, FP=0, TN=625, FN=0
-
---------------------------------------------------------------------
-PER-DOMAIN TEST BREAKDOWN (Each domain: 250 Train / 250 Test)
---------------------------------------------------------------------
-Domain / Category      | Test Total | Accuracy  | Precision | Recall   | F1    
---------------------------------------------------------------------
-BANKING                | 250        | 100.0%    | 100.0%    | 100.0%  | 100.0%
-UPI                    | 250        | 100.0%    | 100.0%    | 100.0%  | 100.0%
-GOVT                   | 250        | 100.0%    | 100.0%    | 100.0%  | 100.0%
-TELECOM                | 250        | 100.0%    | 100.0%    | 100.0%  | 100.0%
-ECOMMERCE_LOGISTICS    | 250        | 100.0%    | 100.0%    | 100.0%  | 100.0%
-====================================================================
-```
-
-To run this evaluation across all domains or for any specific domain:
 ```bash
-# Evaluate across all 5 domains (1,250 train / 1,250 test)
+# Run synthetic fixture regression check across all synthetic categories
 ./venv/bin/python backend/app/ml/train.py
 
-# Evaluate on a specific domain (250 train / 250 test)
+# Filter synthetic regression fixtures by category
 ./venv/bin/python backend/app/ml/train.py --domain BANKING
-./venv/bin/python backend/app/ml/train.py --domain UPI
-./venv/bin/python backend/app/ml/train.py --domain GOVT
-./venv/bin/python backend/app/ml/train.py --domain TELECOM
-./venv/bin/python backend/app/ml/train.py --domain ECOMMERCE_LOGISTICS
 ```
 
----
+### Independent Offline Evaluation & Benchmarks (Phases 4 & 6)
 
-## 🛠️ Tech Stack
-
-- **Agent Orchestration**: LangGraph, LangChain Core
-- **LLMs & Vision**: Google Gemini (`gemini-2.5-flash` / `gemini-1.5-pro` via `langchain-google-genai` & `google-genai`), autonomous heuristic tribunal fallback
-- **Tool Protocol**: Model Context Protocol (MCP 2.x / FastMCP server & client)
-- **Visual Capture**: Playwright Headless Chromium Engine with Gemini Vision API
-- **Backend API**: FastAPI, Uvicorn, Pydantic V2, WebSockets
-- **Databases**: PostgreSQL 15, Neo4j 5 Community, SQLAlchemy ORM (SQLite fallback supported out-of-the-box)
-- **Machine Learning**: XGBoost, Scikit-Learn (24-dim India-CTI vector)
-- **CTI Standards**: STIX 2.1, TAXII 2.1, MITRE ATT&CK Enterprise Matrix
-- **Frontend**: React 18, Vite, Tailwind CSS, Lucide Icons, Virtual Animated SOC Office Floorplan
-
----
-
-## 📖 In-Depth Agentic Design, Evaluation & Deployment Guide
-
-For a complete breakdown aligned with the 2026 enterprise field guide (*baswe.ai*):
-- See [docs/AGENTIC_ARCHITECTURE_EVALS_DEPLOYMENT.md](file:///Users/vinayakbhat/Documents/DOCS/ams/docs/AGENTIC_ARCHITECTURE_EVALS_DEPLOYMENT.md) for detailed analysis of:
-  - Supervisor-Worker, ReAct Loop with MCP, Evaluator-Optimizer/Adversarial Debate, and Episodic Memory patterns.
-  - The 5-level Agent Evaluation Stack (Unit, Trajectory, Outcome, Safety, Online feedback).
-  - Production Deployment Topology, Gemini Model Gateway, and Sandboxing.
-  - Virtual SOC Office character choreography and WebSocket state synchronization.
-
----
-
-## ⚡ Quick Start
-
-### 1. One-Command Setup & Launch
 ```bash
+# Run independent dated, apex-domain-split offline replay evaluation suite
+./venv/bin/python -m backend.app.benchmarks.offline_eval_suite
+
+# Run deterministic sequential vs concurrent worker overlap & latency benchmark
+./venv/bin/python -m backend.app.benchmarks.concurrency_eval
+```
+
+Evaluates the real `InvestigationOrchestrator` + 9 runtime agents + `RiskAnalysisAgent` against `backend/data/offline_replay_eval_v1.json` (`dev`/`eval` split by domain, campaign, and timestamp with zero label leakage), checking retrieval coverage, schema/freshness/dedup, answer citations/math, verdict precision/recall/lookalike FPR/`INSUFFICIENT_EVIDENCE`, duplicate/timeout workflow invariants, and baseline vs candidate advisory profiles.
+
+---
+
+## Tech Stack (Actual vs. Optional)
+
+- **Backend**: FastAPI, Uvicorn, Pydantic v2, SQLAlchemy ORM (SQLite `amacti.db` default + explicit versioned `backend/app/migrations.py`), Python `asyncio`, `httpx`, `playwright`, `pillow` (`backend/requirements.txt` & pinned lockfile `backend/requirements.lock`)
+- **Frontend**: React 18, Vite, Tailwind CSS, Three.js, Motion, Lucide React
+- **Optional / Partial Integrations**: `langchain` / `langchain-google-genai` / `langchain-openai` / `mcp` (`gemini` & local `ollama` used optionally for advisory synthesis; PostgreSQL & Neo4j defined in `docker-compose.yml` for multi-user deployment, not auto-started by `start.sh`)
+- **CTI Format**: Validated STIX 2.1 (`validate_stix_bundle`) & TAXII 2.1 envelope responses
+
+---
+
+## Quick Start, Health Probes, Restore & Rollback
+
+### 1. Local Setup & Launch
+```bash
+# Optional explicit DB migration check
+./venv/bin/python -m backend.app.migrations
+./venv/bin/python -m backend.app.migrations --check
+
+# Launch local UI + API
 ./start.sh
 ```
-This automatically initializes the Python virtual environment, seeds the database, and launches:
-- **Web Dashboard**: [http://localhost:3000](http://localhost:3000)
-- **Interactive Swagger API Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **Health Check**: [http://localhost:8000/health](http://localhost:8000/health)
+Endpoints:
+- **Web Dashboard**: http://localhost:3000
+- **Interactive Swagger API Docs**: http://localhost:8000/docs
+- **Liveness / Readiness / Health**: http://localhost:8000/health/live, http://localhost:8000/health/ready, http://localhost:8000/health
 
-### 2. Run Test Suite
+### 2. Container Build & Staging Smoke Check
 ```bash
-./venv/bin/pytest backend/tests/ -v
+docker build -t amacti:local .
+curl -fsS http://127.0.0.1:8000/health/live
+curl -fsS http://127.0.0.1:8000/health/ready
 ```
-All 16 unit and integration tests test individual agents, the LangGraph orchestrator, ML feature extraction, FastMCP tools, Playwright visual inspection, and REST API endpoints.
 
-### 3. Optional: Start PostgreSQL & Neo4j via Docker
+### 3. Backup, Restore & Rollback
+- **SQLite Backup**: Copy `amacti.db` while idle (`cp amacti.db amacti.db.bak`).
+- **Restore**: Stop server, restore backup (`cp amacti.db.bak amacti.db`), re-run `./venv/bin/python -m backend.app.migrations --check`, and restart `./start.sh`.
+- **Rollback**: Check out prior release tag (`git checkout <tag>`), reinstall locked deps (`pip install -r backend/requirements.lock && npm ci`), restore pre-upgrade `amacti.db.bak`, and verify `/health/ready`.
+
+### 4. Offline Unit, Evaluation & API Tests (Isolated DB)
 ```bash
-docker compose up -d
+# Run offline unit, ML/eval, and local API tests without hitting live URLs or external targets
+DATABASE_URL=sqlite:////tmp/amacti_test.db ./venv/bin/pytest \
+  backend/tests/test_agents.py backend/tests/test_ml.py backend/tests/test_api.py \
+  -k "not test_investigate_and_feedback" -v
 ```
-If Docker is not running, AMACTI automatically and seamlessly runs with its built-in SQLite database and embedded in-memory threat graph without any configuration!
+*(Integration tests `test_investigate_and_feedback`, `test_arbitrary_urls.py`, `test_mcp_and_vision.py`, and `test_orchestrator.py` exercise external network targets.)*
 
 ---
 
-## 📡 REST API & TAXII Endpoints
+## REST & WebSocket Endpoints
 
-- `POST /api/investigate`: Submit a target URL for 9-agent investigation.
-- `GET /api/investigations`: List past investigation reports.
-- `GET /api/investigations/{id}`: Fetch detailed report for an investigation.
-- `GET /api/investigations/{id}/stix`: Download standardized STIX 2.1 JSON bundle.
-- `POST /api/feedback`: Submit analyst annotation (thumbs up/down, false positive flag).
-- `GET /api/status`: Real-time system telemetry and database health.
-- `GET /api/dataset`: Browse India-CTI benchmark samples.
-- `GET /taxii2/collections`: TAXII 2.1 discovery endpoint.
-- `GET /taxii2/collections/{id}/objects`: TAXII 2.1 STIX threat indicator feed.
-- `WebSocket /ws/investigate`: Real-time live streaming of multi-agent execution steps.
-
----
-
-## 👥 Contributors & Academic Context
-
-- **Project**: Autonomous Multi-Agent Cyber Threat Intelligence System (AMACTI)
-- **Degree**: Bachelor of Technology (B.Tech) in Artificial Intelligence & Machine Learning (AIML)
-- **Academic Year**: 2026-2027
+- `POST /api/investigate`: Submit a bounded URL (`<= 2048` chars, `demo_mode: false` default) under per-user rate limit & Bearer auth.
+- `WebSocket /ws/investigate`: Authenticated live stream (`schema_version 3.0`, active React UI default with cancellation & REST fallback).
+- `GET /api/investigations` & `GET /api/investigations/{id}`: Owner-scoped investigation history & reports (up to 15 retained).
+- `GET /api/investigations/{id}/stix`: Owner-scoped validated STIX 2.1 JSON bundle download.
+- `POST /api/feedback`: Owner-scoped analyst feedback annotation.
+- `GET /api/status`: Owner-scoped system status & investigation count.
+- `GET /api/dataset`: Browse seeded `IndiaCtiDatasetDB` synthetic samples.
+- `GET /api/taxii2/collections` & `GET /api/taxii2/collections/{id}/objects`: Owner-scoped TAXII 2.1 feed (excludes `demo_mode` records).
+- `POST /api/gateway/switch`, `GET /api/gateway/ollama/models`, `POST /api/gateway/gemini/key`, `POST /api/gateway/tool-verify`: Admin-only gateway controls (memory-only keys, zero `.env` writes).
+- `GET /health`, `GET /health/live`, `GET /health/ready`: Legacy health, liveness, and DB+migration readiness probes.

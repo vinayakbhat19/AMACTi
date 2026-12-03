@@ -2,12 +2,12 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from backend.app.config import settings
-from backend.app.database import init_db, SessionLocal
-from backend.app.models.db_models import IndiaCtiDatasetDB
+from backend.app.database import init_db, SessionLocal, engine
 from backend.app.api.router import router as api_router
 from backend.app.api.websocket import ws_router
-from backend.app.ml.train import load_benchmark_dataset
 
 logging.basicConfig(
     level=logging.INFO if not settings.DEBUG else logging.DEBUG,
@@ -20,30 +20,13 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing AMACTI Cyber Threat Intelligence Engine...")
     init_db()
 
-    # Pre-seed India-CTI benchmark dataset if empty
+    # Enforce rolling retention limit on startup: keep only latest 15 scans & screenshots
     db = SessionLocal()
     try:
-        count = db.query(IndiaCtiDatasetDB).count()
-        if count == 0:
-            dataset = load_benchmark_dataset()
-            for item in dataset:
-                db_item = IndiaCtiDatasetDB(
-                    url=item["url"],
-                    domain=item["domain"],
-                    label=item["label"],
-                    category=item["category"],
-                    targeted_entity=item.get("targeted_entity"),
-                    features={}
-                )
-                db.add(db_item)
-            db.commit()
-            logger.info(f"Pre-seeded {len(dataset)} records into India-CTI dataset table.")
-
-        # Enforce rolling retention limit on startup: keep only latest 15 scans & screenshots
         from backend.app.services.retention_service import prune_investigations_and_screenshots
         prune_investigations_and_screenshots(db, max_keep=15)
     except Exception as e:
-        logger.warning(f"Could not pre-seed dataset: {e}")
+        logger.warning(f"Startup retention prune notice: {e}")
         db.rollback()
     finally:
         db.close()
@@ -59,13 +42,18 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Enable permissive CORS for frontend integration
+# Restrict CORS explicitly to configured origins (never wildcard with credentials)
+allowed_origins = [
+    origin.strip()
+    for origin in settings.CORS_ALLOWED_ORIGINS.split(",")
+    if origin.strip() and origin.strip() != "*"
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Mount routes
@@ -80,6 +68,42 @@ def health_check():
         "version": settings.APP_VERSION,
         "agents": 9
     }
+
+
+@app.get("/health/live")
+def liveness_check():
+    return {
+        "status": "ALIVE",
+        "system": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+    }
+
+
+@app.get("/health/ready")
+def readiness_check():
+    from backend.app.migrations import MIGRATIONS, get_applied_migrations
+
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        applied = set(get_applied_migrations(engine))
+        pending = [v for v, _, _ in MIGRATIONS if v not in applied]
+        if pending:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "NOT_READY", "reason": "pending_migrations", "pending": pending},
+            )
+        return {
+            "status": "READY",
+            "database": settings.DATABASE_URL.split(":")[0],
+            "migrations_applied": len(applied),
+            "agents": 9,
+        }
+    except Exception as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "NOT_READY", "reason": str(exc)[:140]},
+        )
 
 if __name__ == "__main__":
     import uvicorn

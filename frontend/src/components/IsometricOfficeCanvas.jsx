@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import * as THREE from 'three';
 import { Eye, Shield, Terminal, Sparkles, RefreshCw, ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
+import { createOfficeCharacter, createDossierMesh } from './officeCharacters3D';
 
 export const AGENT_DEFS = [
   { id: 1, deskId: "ws1", name: "Domain Inspector", shortLabel: "Domain", codeName: "RECON", role: "DNS & WHOIS History", score: 0, badge: "🌐" },
@@ -161,6 +163,8 @@ export default function IsometricOfficeCanvas({
   verdict = 'safe'
 }) {
   const canvasRef = useRef(null);
+  const threeCanvasRef = useRef(null);
+  const hudCanvasRef = useRef(null);
   const containerRef = useRef(null);
   const animRef = useRef(null);
 
@@ -201,7 +205,8 @@ export default function IsometricOfficeCanvas({
     phase: 'IDLE',
     progress: 0,
     speed: 1,
-    activeIdx: 0
+    activeIdx: 0,
+    agents: AGENT_DEFS
   });
 
   // Keep ref synchronized with state toggles
@@ -215,7 +220,8 @@ export default function IsometricOfficeCanvas({
     sRef.current.progress = progress;
     sRef.current.speed = speed;
     sRef.current.activeIdx = activeIdx;
-  }, [selectedId, holoPower, screensOn, showLabels, autoOrbit, phase, progress, speed, activeIdx]);
+    sRef.current.agents = agents;
+  }, [selectedId, holoPower, screensOn, showLabels, autoOrbit, phase, progress, speed, activeIdx, agents]);
 
   const selectComponent = useCallback((id) => {
     setSelectedId(id);
@@ -271,12 +277,143 @@ export default function IsometricOfficeCanvas({
     setCameraPreset('iso');
   }, [setCameraPreset]);
 
-  // Main 3D Canvas Loop
+  // Main 3D Canvas + Three.js WebGL Character Loop (mounts once, reads mutable sRef)
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const threeCanvas = threeCanvasRef.current;
+    const hudCanvas = hudCanvasRef.current;
+    if (!canvas || !threeCanvas || !hudCanvas) return;
     const ctx = canvas.getContext('2d');
+    const hudCtx = hudCanvas.getContext('2d');
     const INK = '#232024';
+
+    // Three.js WebGL scene for articulated 3D characters, dossier, and depth occluders
+    const renderer = new THREE.WebGLRenderer({
+      canvas: threeCanvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(sRef.current.width, sRef.current.height, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setClearColor(0x000000, 0);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-5, 5, 5, -5, 1, 120);
+
+    // Depth-only invisible occluder material so 3D characters naturally tuck behind desks & central table
+    const occluderMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: true,
+      side: THREE.DoubleSide
+    });
+    const occluderGeos = [];
+    const addOccluder = (cx, cy, cz, sx, sy, sz, rotY = 0) => {
+      const geo = new THREE.BoxGeometry(sx, sy, sz);
+      occluderGeos.push(geo);
+      const mesh = new THREE.Mesh(geo, occluderMat);
+      mesh.position.set(cx, cy, cz);
+      mesh.rotation.y = rotY;
+      mesh.renderOrder = 0;
+      scene.add(mesh);
+      return mesh;
+    };
+
+    // Central Hologram Table Occluders
+    addOccluder(0, 0.07, 0, 2.10, 0.14, 1.12, 0);
+    addOccluder(0, 0.43, 0, 2.34, 0.58, 1.28, 0);
+    addOccluder(0, 0.79, 0, 2.66, 0.14, 1.52, 0);
+
+    // 8 Workstation Desk + Chair Backrest + Monitor Occluders
+    const ROOM_DESKS = [
+      { id: "ws1", code: "DESK 01", x: -3.20, z: -2.95, rot: 0,              wood: "#c98b52" },
+      { id: "ws2", code: "DESK 02", x:  0.00, z: -3.25, rot: 0,              wood: "#c98b52" },
+      { id: "ws3", code: "DESK 03", x:  3.15, z: -2.95, rot: 0,              wood: "#c98b52" },
+      { id: "ws4", code: "DESK 04", x: -3.35, z:  0.00, rot:  Math.PI * 0.5, wood: "#c98b52" },
+      { id: "ws5", code: "DESK 05", x:  3.10, z: -0.20, rot: -Math.PI * 0.5, wood: "#74929e" },
+      { id: "ws6", code: "DESK 06", x: -3.20, z:  2.95, rot:  Math.PI,       wood: "#c98b52" },
+      { id: "ws7", code: "DESK 07", x:  0.00, z:  3.25, rot:  Math.PI,       wood: "#c98b52" },
+      { id: "ws8", code: "DESK 08", x:  3.15, z:  2.95, rot:  Math.PI,       wood: "#74929e" }
+    ];
+
+    const deskPositions = ROOM_DESKS.map((d) => {
+      const cosR = Math.cos(d.rot);
+      const sinR = Math.sin(d.rot);
+      const toW = (lx, ly, lz) => ({
+        x: d.x + lx * cosR + lz * sinR,
+        y: ly,
+        z: d.z - lx * sinR + lz * cosR
+      });
+
+      const ped = toW(0.44, 0.34, 0);
+      addOccluder(ped.x, ped.y, ped.z, 0.44, 0.68, 0.74, d.rot);
+      addOccluder(d.x, 0.72, d.z, 1.44, 0.10, 0.84, d.rot);
+      const mon = toW(-0.08, 1.03, -0.16);
+      addOccluder(mon.x, mon.y, mon.z, 0.60, 0.38, 0.34, d.rot);
+      const chSeat = toW(-0.06, 0.42, 0.62);
+      addOccluder(chSeat.x, chSeat.y, chSeat.z, 0.46, 0.10, 0.44, d.rot);
+      const chBack = toW(-0.06, 0.70, 0.80);
+      addOccluder(chBack.x, chBack.y, chBack.z, 0.42, 0.46, 0.10, d.rot);
+
+      const seat = toW(-0.06, 0, 0.56);
+      const side = toW(-0.56, 0, 0.58);
+      const handoff = toW(-0.74, 0, 0.36);
+      const fileSpot = toW(-0.36, 0.785, 0.18);
+      return {
+        ...d,
+        seatPos: { x: seat.x, z: seat.z },
+        seatYaw: Math.PI + d.rot,
+        sidePos: { x: side.x, z: side.z },
+        handoffPos: { x: handoff.x, z: handoff.z },
+        fileSpot: { x: fileSpot.x, y: fileSpot.y, z: fileSpot.z }
+      };
+    });
+
+    // Server rack, printer & plants occluders
+    addOccluder(3.35, 0.55, 1.25, 0.72, 1.05, 0.68, 0);
+    addOccluder(4.15, 0.92, 1.65, 0.68, 1.84, 0.74, 0);
+    addOccluder(-4.25, 0.45, -1.45, 0.44, 0.86, 0.44, 0);
+    addOccluder(4.25, 0.45, -4.15, 0.44, 0.86, 0.44, 0);
+    const leftWallOcc = addOccluder(-4.92, 1.40, 0, 0.24, 2.8, 9.6, 0);
+    const rightWallOcc = addOccluder(0, 1.40, -4.92, 9.6, 2.8, 0.24, 0);
+
+    // Build all 9 3D Characters (1 AMACTI Manager + 8 Agents) + 3D Dossier
+    const charModels = {
+      mgr: createOfficeCharacter(THREE, 'manager')
+    };
+    for (let i = 0; i < 8; i++) {
+      charModels[`ws${i + 1}`] = createOfficeCharacter(THREE, `agent-${i + 1}`);
+    }
+    Object.values(charModels).forEach((m) => {
+      m.object.renderOrder = 2;
+      scene.add(m.object);
+    });
+
+    const dossier3d = createDossierMesh(THREE);
+    dossier3d.object.renderOrder = 3;
+    scene.add(dossier3d.object);
+
+    // Persistent kinematic state per character so motion, walking stride, facing yaw, seating & reaching blend smoothly
+    const animMap = {
+      mgr: {
+        x: 0.55, z: 1.25, prevX: 0.55, prevZ: 1.25,
+        yaw: -0.25, seat: 0, motion: 0, stride: 0, reach: 0, typing: 0,
+        segKey: '', segFrom: { x: 0.55, z: 1.25 }
+      }
+    };
+    deskPositions.forEach((d, i) => {
+      animMap[`ws${i + 1}`] = {
+        x: d.seatPos.x, z: d.seatPos.z, prevX: d.seatPos.x, prevZ: d.seatPos.z,
+        yaw: d.seatYaw, seat: 1, motion: 0, stride: 0, reach: 0, typing: 0,
+        segKey: '', segFrom: { x: d.seatPos.x, z: d.seatPos.z }
+      };
+    });
+
+    let lastFrameMs = performance.now();
+    let prevPhaseTracker = sRef.current.phase;
+    let prevActiveTracker = sRef.current.activeIdx;
+    let lastAngleStr = '';
 
     const getCameraBasis = () => {
       const cosY = Math.cos(sRef.current.yaw);
@@ -441,6 +578,8 @@ export default function IsometricOfficeCanvas({
       const isSideView = sRef.current.pitch < 0.22;
       const showLeftWall = !isSideView && toEye.x > 0.15;
       const showRightWall = !isSideView && toEye.z > 0.15;
+      leftWallOcc.visible = showLeftWall;
+      rightWallOcc.visible = showRightWall;
 
       if (showLeftWall) {
         buildPrismFaces(-4.92, 1.40, 0, 0.24, 2.8, 9.6, 0, {
@@ -625,10 +764,17 @@ export default function IsometricOfficeCanvas({
         { id: "ws8", code: "DESK 08", x:  3.15, z:  2.95, rot:  Math.PI,       wood: "#74929e" }
       ];
 
+      const curAgents = sRef.current.agents || AGENT_DEFS;
+      const curPhaseNow = sRef.current.phase;
+      const curProgNow = sRef.current.progress ?? 0;
+      const curActiveNow = sRef.current.activeIdx ?? 0;
+
       desks.forEach((d, idx) => {
         const hl = sRef.current.selectedId === d.id;
-        const ag = agents[idx] || AGENT_DEFS[idx];
-        const isWorking = phase === 'AGENT_WORK' && activeIdx === idx;
+        const ag = curAgents[idx] || AGENT_DEFS[idx];
+        const isWorking =
+          (curPhaseNow === 'AGENT_WORK' && curActiveNow === idx && (idx > 0 || curProgNow >= 0.42)) ||
+          (curPhaseNow === 'RETURN_TO_DESK' && curActiveNow + 1 === idx && curProgNow >= 0.28);
         const isDone = ag.done || ag.score > 0;
 
         registerHit(d.id, d.code, d.x, 1.35, d.z - 0.25, 36);
@@ -786,1140 +932,7 @@ export default function IsometricOfficeCanvas({
       addPlant(-4.25, -1.45);
       addPlant(4.25, -4.15);
 
-      // Helper math for smooth 3D interpolation
-      const lerp = (a, b, t) => a + (b - a) * t;
-      const easeInOut = (t) => {
-        const ct = Math.max(0, Math.min(1, t));
-        return ct < 0.5 ? 2 * ct * ct : -1 + (4 - 2 * ct) * ct;
-      };
-
-      // 3D Physical Investigation Dossier Folder
-      const drawFileFolder = (sx, sy, sc, isHeld = false, angle = 0) => {
-        ctx.save();
-        ctx.translate(sx, sy);
-        if (angle) ctx.rotate(angle);
-
-        const fw = sc * 0.16;
-        const fh = sc * 0.11;
-
-        // Subtle drop shadow
-        ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
-        ctx.fillRect(-fw * 0.5 + 2, -fh * 0.5 + 2, fw, fh);
-
-        // Manila Folder Back Card
-        ctx.fillStyle = "#d97706";
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.roundRect(-fw * 0.5, -fh * 0.5, fw, fh, 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Top Index Tab
-        ctx.fillStyle = "#f59e0b";
-        ctx.beginPath();
-        ctx.roundRect(-fw * 0.5, -fh * 0.5 - 3, fw * 0.44, 4, [2, 2, 0, 0]);
-        ctx.fill();
-        ctx.stroke();
-
-        // White Investigation Document Sheets
-        ctx.fillStyle = "#f8fafc";
-        ctx.fillRect(-fw * 0.44, -fh * 0.44, fw * 0.88, fh * 0.82);
-
-        // Manila Front Flap
-        ctx.fillStyle = "#f59e0b";
-        ctx.beginPath();
-        ctx.moveTo(-fw * 0.5, -fh * 0.15);
-        ctx.lineTo(fw * 0.5, -fh * 0.15);
-        ctx.lineTo(fw * 0.5, fh * 0.5);
-        ctx.lineTo(-fw * 0.5, fh * 0.5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        // Red "AMACTI TOP SECRET" Dossier Stamp
-        ctx.fillStyle = "#ef4444";
-        ctx.fillRect(-fw * 0.38, fh * 0.05, fw * 0.76, fh * 0.32);
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `bold ${Math.max(6, Math.round(sc * 0.034))}px monospace`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("AMACTI DOSSIER", 0, fh * 0.21);
-
-        ctx.restore();
-      };
-
-      // 4. Render 3D Chibi Characters: 1 AMACTI Manager & 8 Specialist Agents (4 Male, 4 Female)
-      const draw3DChibiCharacter = (char) => {
-        const {
-          x, y, z,
-          isManager,
-          gender,
-          capColor,
-          hairColor,
-          codeName,
-          isWorking,
-          isDone,
-          isWalking,
-          hasFile,
-          isHandingOver,
-          isReceiving,
-          mgrHandingOver,
-          mgrReceiving,
-          mgrHasFile,
-          animTime = 0
-        } = char;
-
-        const base = project3D(x, y, z);
-        const sc = base.scale;
-
-        ctx.save();
-
-        // Floor Drop Shadow
-        ctx.fillStyle = "rgba(20, 24, 33, 0.32)";
-        ctx.beginPath();
-        ctx.ellipse(base.sx, base.sy, sc * 0.28, sc * 0.12, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Walking / breathing cadence
-        const walkPhase = animTime * 14;
-        const legSwing = isWalking ? Math.sin(walkPhase) * sc * 0.08 : 0;
-        const walkBob = isWalking ? Math.abs(Math.sin(walkPhase)) * sc * 0.025 : 0;
-        const bounce = isWalking ? walkBob : Math.sin(animTime * 3.2 + (x * 2 + z * 3)) * 0.015;
-        const typeMotion = isWorking ? Math.sin(animTime * 14) * 0.012 : 0;
-
-        const headCenter = project3D(x, y + 0.90 + bounce, z);
-        const hx = headCenter.sx;
-        const hy = headCenter.sy;
-
-        // Legs & Pants
-        const pantsCol = isManager ? "#1e293b" : "#334155";
-        const shoeCol = "#18181b";
-
-        const leftLegBase = project3D(x - 0.07, y + 0.04, z);
-        const rightLegBase = project3D(x + 0.07, y + 0.04, z);
-        if (isWalking) {
-          leftLegBase.sy += legSwing * 0.45;
-          leftLegBase.sx -= legSwing * 0.70;
-          rightLegBase.sy -= legSwing * 0.45;
-          rightLegBase.sx += legSwing * 0.70;
-        }
-
-        const hipPt = project3D(x, y + 0.38 + bounce * 0.4, z);
-
-        // Shoes
-        [leftLegBase, rightLegBase].forEach(leg => {
-          ctx.fillStyle = shoeCol;
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.ellipse(leg.sx, leg.sy, sc * 0.09, sc * 0.05, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        });
-
-        // Pants Legs
-        ctx.fillStyle = pantsCol;
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(leftLegBase.sx - sc * 0.06, leftLegBase.sy - sc * 0.02);
-        ctx.lineTo(hipPt.sx - sc * 0.12, hipPt.sy);
-        ctx.lineTo(hipPt.sx, hipPt.sy + sc * 0.04);
-        ctx.lineTo(leftLegBase.sx + sc * 0.04, leftLegBase.sy - sc * 0.02);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(hipPt.sx, hipPt.sy + sc * 0.04);
-        ctx.lineTo(hipPt.sx + sc * 0.12, hipPt.sy);
-        ctx.lineTo(rightLegBase.sx + sc * 0.06, rightLegBase.sy - sc * 0.02);
-        ctx.lineTo(rightLegBase.sx - sc * 0.04, rightLegBase.sy - sc * 0.02);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        // Belt & Buckle
-        const beltY = hipPt.sy - sc * 0.02;
-        ctx.fillStyle = "#0f172a";
-        ctx.fillRect(hipPt.sx - sc * 0.14, beltY, sc * 0.28, sc * 0.04);
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(hipPt.sx - sc * 0.14, beltY, sc * 0.28, sc * 0.04);
-        ctx.fillStyle = isManager ? "#f59e0b" : "#cbd5e1";
-        ctx.fillRect(hipPt.sx - sc * 0.03, beltY, sc * 0.06, sc * 0.04);
-
-        // Torso & Upper Body
-        const neckPt = project3D(x, y + 0.68 + bounce * 0.8, z);
-        const shoulderL = { x: neckPt.sx - sc * 0.18, y: neckPt.sy + sc * 0.06 };
-        const shoulderR = { x: neckPt.sx + sc * 0.18, y: neckPt.sy + sc * 0.06 };
-
-        if (isManager) {
-          // AMACTI Manager Navy Suit Jacket (Image 2)
-          ctx.fillStyle = "#1e293b";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.moveTo(shoulderL.x, shoulderL.y);
-          ctx.lineTo(neckPt.sx, neckPt.sy);
-          ctx.lineTo(shoulderR.x, shoulderR.y);
-          ctx.lineTo(hipPt.sx + sc * 0.15, hipPt.sy - sc * 0.01);
-          ctx.lineTo(hipPt.sx - sc * 0.15, hipPt.sy - sc * 0.01);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // White Dress Shirt Inset
-          ctx.fillStyle = "#ffffff";
-          ctx.beginPath();
-          ctx.moveTo(neckPt.sx - sc * 0.06, neckPt.sy);
-          ctx.lineTo(neckPt.sx + sc * 0.06, neckPt.sy);
-          ctx.lineTo(neckPt.sx, neckPt.sy + sc * 0.14);
-          ctx.closePath();
-          ctx.fill();
-
-          // Dark Blue Tie
-          ctx.fillStyle = "#0284c7";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.0;
-          ctx.beginPath();
-          ctx.moveTo(neckPt.sx - sc * 0.02, neckPt.sy + sc * 0.02);
-          ctx.lineTo(neckPt.sx + sc * 0.02, neckPt.sy + sc * 0.02);
-          ctx.lineTo(neckPt.sx + sc * 0.025, neckPt.sy + sc * 0.20);
-          ctx.lineTo(neckPt.sx, neckPt.sy + sc * 0.24);
-          ctx.lineTo(neckPt.sx - sc * 0.025, neckPt.sy + sc * 0.20);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Gold Blazer Buttons
-          ctx.fillStyle = "#fbbf24";
-          ctx.beginPath();
-          ctx.arc(neckPt.sx + sc * 0.04, neckPt.sy + sc * 0.18, sc * 0.018, 0, Math.PI * 2);
-          ctx.arc(neckPt.sx + sc * 0.04, neckPt.sy + sc * 0.24, sc * 0.018, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Manager Arm Poses: Handing over to Agent 1, Receiving from Agent 8, or Hands on hips
-          if (mgrHandingOver) {
-            // Right arm extended forward holding the dossier towards Agent 1!
-            const handR = { x: shoulderR.x + sc * 0.20, y: shoulderR.y + sc * 0.08 };
-            const elbowL = { x: shoulderL.x - sc * 0.12, y: shoulderL.y + sc * 0.14 };
-            const handL = { x: hipPt.sx - sc * 0.13, y: hipPt.sy - sc * 0.02 };
-
-            ctx.strokeStyle = "#1e293b";
-            ctx.lineWidth = sc * 0.09;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(elbowL.x, elbowL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.8;
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(elbowL.x, elbowL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.beginPath();
-            ctx.arc(handL.x, handL.y, sc * 0.045, 0, Math.PI * 2);
-            ctx.arc(handR.x, handR.y, sc * 0.045, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            drawFileFolder(handR.x + sc * 0.06, handR.y, sc, true, 0.22);
-          } else if (mgrReceiving) {
-            // Both hands extended forward to receive dossier from Agent 8
-            const handL = { x: shoulderL.x - sc * 0.16, y: shoulderL.y + sc * 0.08 };
-            const handR = { x: shoulderR.x + sc * 0.16, y: shoulderR.y + sc * 0.08 };
-
-            ctx.strokeStyle = "#1e293b";
-            ctx.lineWidth = sc * 0.09;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.8;
-            ctx.beginPath();
-            ctx.arc(handL.x, handL.y, sc * 0.045, 0, Math.PI * 2);
-            ctx.arc(handR.x, handR.y, sc * 0.045, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-          } else {
-            // Hands firmly on hips (Image 2 signature commander posture)
-            const elbowL = { x: shoulderL.x - sc * 0.13, y: shoulderL.y + sc * 0.13 };
-            const elbowR = { x: shoulderR.x + sc * 0.13, y: shoulderR.y + sc * 0.13 };
-            const handL = { x: hipPt.sx - sc * 0.13, y: hipPt.sy - sc * 0.02 };
-            const handR = { x: hipPt.sx + sc * 0.13, y: hipPt.sy - sc * 0.02 };
-
-            ctx.strokeStyle = "#1e293b";
-            ctx.lineWidth = sc * 0.09;
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(elbowL.x, elbowL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(elbowR.x, elbowR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.8;
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(elbowL.x, elbowL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(elbowR.x, elbowR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.beginPath();
-            ctx.arc(handL.x, handL.y, sc * 0.045, 0, Math.PI * 2);
-            ctx.arc(handR.x, handR.y, sc * 0.045, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-          }
-
-        } else {
-          // Agent Teal / Cyan Polo Shirt (Image 1 & 3)
-          const poloCol = "#0891b2";
-          const poloDark = "#0e7490";
-          ctx.fillStyle = poloCol;
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.moveTo(shoulderL.x, shoulderL.y);
-          ctx.lineTo(neckPt.sx, neckPt.sy);
-          ctx.lineTo(shoulderR.x, shoulderR.y);
-          ctx.lineTo(hipPt.sx + sc * 0.14, hipPt.sy - sc * 0.01);
-          ctx.lineTo(hipPt.sx - sc * 0.14, hipPt.sy - sc * 0.01);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Folded Collar
-          ctx.fillStyle = poloDark;
-          ctx.beginPath();
-          ctx.moveTo(neckPt.sx - sc * 0.06, neckPt.sy);
-          ctx.lineTo(neckPt.sx, neckPt.sy + sc * 0.07);
-          ctx.lineTo(neckPt.sx - sc * 0.03, neckPt.sy + sc * 0.09);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.moveTo(neckPt.sx + sc * 0.06, neckPt.sy);
-          ctx.lineTo(neckPt.sx, neckPt.sy + sc * 0.07);
-          ctx.lineTo(neckPt.sx + sc * 0.03, neckPt.sy + sc * 0.09);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // White Name Badge (#AMACTI)
-          ctx.fillStyle = "#ffffff";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.0;
-          ctx.fillRect(shoulderL.x + sc * 0.05, neckPt.sy + sc * 0.11, sc * 0.09, sc * 0.04);
-          ctx.strokeRect(shoulderL.x + sc * 0.05, neckPt.sy + sc * 0.11, sc * 0.09, sc * 0.04);
-
-          // Agent Arms & Handover / Typing / Walking Poses
-          if (isHandingOver) {
-            // Handing over dossier to next agent!
-            const handR = { x: shoulderR.x + sc * 0.20, y: shoulderR.y + sc * 0.08 };
-            const handL = { x: shoulderL.x - sc * 0.05, y: shoulderL.y + sc * 0.14 };
-
-            ctx.strokeStyle = poloCol;
-            ctx.lineWidth = sc * 0.08;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(handL.x, handL.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.arc(handR.x, handR.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            drawFileFolder(handR.x + sc * 0.06, handR.y, sc, true, 0.24);
-
-          } else if (isReceiving) {
-            // Arms reaching forward to receive dossier
-            const handL = { x: shoulderL.x - sc * 0.14, y: shoulderL.y + sc * 0.08 };
-            const handR = { x: shoulderR.x + sc * 0.14, y: shoulderR.y + sc * 0.08 };
-
-            ctx.strokeStyle = poloCol;
-            ctx.lineWidth = sc * 0.08;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(handL.x, handL.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.arc(handR.x, handR.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-          } else if (hasFile && isWalking) {
-            // Walking while holding dossier under arm
-            const handR = { x: shoulderR.x + sc * 0.08, y: neckPt.sy + sc * 0.15 };
-            const handL = { x: shoulderL.x - sc * 0.08, y: shoulderL.y + sc * 0.14 };
-
-            ctx.strokeStyle = poloCol;
-            ctx.lineWidth = sc * 0.08;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(handL.x, handL.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.arc(handR.x, handR.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            drawFileFolder(handR.x + sc * 0.02, handR.y, sc, true, -0.15);
-
-          } else if (isWorking) {
-            // Typing at workstation keyboard with active bounce
-            const handY = neckPt.sy + sc * 0.25 + typeMotion;
-            ctx.strokeStyle = poloCol;
-            ctx.lineWidth = sc * 0.08;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(neckPt.sx - sc * 0.12, handY);
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(neckPt.sx + sc * 0.12, handY);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(neckPt.sx - sc * 0.12, handY, sc * 0.04, 0, Math.PI * 2);
-            ctx.arc(neckPt.sx + sc * 0.12, handY, sc * 0.04, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            // Sparkle pulse from typing
-            ctx.fillStyle = "#38bdf8";
-            ctx.beginPath();
-            ctx.arc(neckPt.sx + (Math.sin(animTime * 20) * sc * 0.08), handY - sc * 0.03, 2, 0, Math.PI * 2);
-            ctx.fill();
-
-          } else if (gender === "female") {
-            // Female Pose (Image 1): Hand on hip + other arm cheerful wave/up
-            const elbowR = { x: shoulderR.x + sc * 0.11, y: shoulderR.y + sc * 0.12 };
-            const handR = { x: hipPt.sx + sc * 0.12, y: hipPt.sy - sc * 0.02 };
-            const handL = { x: shoulderL.x - sc * 0.08, y: shoulderL.y + sc * 0.12 };
-
-            ctx.strokeStyle = poloCol;
-            ctx.lineWidth = sc * 0.08;
-            ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(shoulderR.x, shoulderR.y);
-            ctx.lineTo(elbowR.x, elbowR.y);
-            ctx.lineTo(handR.x, handR.y);
-            ctx.moveTo(shoulderL.x, shoulderL.y);
-            ctx.lineTo(handL.x, handL.y);
-            ctx.stroke();
-
-            ctx.fillStyle = "#fed7aa";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(handR.x, handR.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.arc(handL.x, handL.y, sc * 0.04, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-          } else {
-            // Male Pose (Image 3): Cheering arms raised in excitement if done, else energetic stance
-            if (isDone) {
-              const handL = { x: shoulderL.x - sc * 0.09, y: shoulderL.y - sc * 0.14 };
-              const handR = { x: shoulderR.x + sc * 0.09, y: shoulderR.y - sc * 0.14 };
-
-              ctx.strokeStyle = poloCol;
-              ctx.lineWidth = sc * 0.08;
-              ctx.lineCap = "round";
-              ctx.beginPath();
-              ctx.moveTo(shoulderL.x, shoulderL.y);
-              ctx.lineTo(handL.x, handL.y);
-              ctx.moveTo(shoulderR.x, shoulderR.y);
-              ctx.lineTo(handR.x, handR.y);
-              ctx.stroke();
-
-              ctx.fillStyle = "#fed7aa";
-              ctx.strokeStyle = INK;
-              ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              ctx.arc(handL.x, handL.y, sc * 0.045, 0, Math.PI * 2);
-              ctx.arc(handR.x, handR.y, sc * 0.045, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-            } else {
-              const elbowL = { x: shoulderL.x - sc * 0.08, y: shoulderL.y + sc * 0.14 };
-              const elbowR = { x: shoulderR.x + sc * 0.08, y: shoulderR.y + sc * 0.14 };
-              const handL = { x: shoulderL.x - sc * 0.03, y: shoulderL.y + sc * 0.24 };
-              const handR = { x: shoulderR.x + sc * 0.03, y: shoulderR.y + sc * 0.24 };
-
-              ctx.strokeStyle = poloCol;
-              ctx.lineWidth = sc * 0.08;
-              ctx.lineCap = "round";
-              ctx.beginPath();
-              ctx.moveTo(shoulderL.x, shoulderL.y);
-              ctx.lineTo(elbowL.x, elbowL.y);
-              ctx.lineTo(handL.x, handL.y);
-              ctx.moveTo(shoulderR.x, shoulderR.y);
-              ctx.lineTo(elbowR.x, elbowR.y);
-              ctx.lineTo(handR.x, handR.y);
-              ctx.stroke();
-
-              ctx.fillStyle = "#fed7aa";
-              ctx.strokeStyle = INK;
-              ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              ctx.arc(handL.x, handL.y, sc * 0.04, 0, Math.PI * 2);
-              ctx.arc(handR.x, handR.y, sc * 0.04, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-            }
-          }
-        }
-
-        // Head & Face
-        const headR = sc * 0.21;
-        const faceY = hy - sc * 0.06;
-
-        // Female Ponytail behind head (Image 1)
-        if (gender === "female") {
-          ctx.fillStyle = hairColor || "#f472b6";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.8;
-          ctx.beginPath();
-          ctx.ellipse(hx + headR * 0.90, faceY - headR * 0.45, headR * 0.50, headR * 0.75, Math.PI * 0.28, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          // Ponytail Dark Hair Tie
-          ctx.fillStyle = "#334155";
-          ctx.beginPath();
-          ctx.ellipse(hx + headR * 0.55, faceY - headR * 0.24, headR * 0.14, headR * 0.18, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Face Base Circle
-        ctx.fillStyle = "#fed7aa";
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(hx, faceY, headR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Hair Bangs & Sideburns (Drawn above eyebrows, not covering eyes)
-        ctx.fillStyle = hairColor || "#3e2723";
-        ctx.beginPath();
-        ctx.arc(hx, faceY, headR, Math.PI * 0.88, Math.PI * 2.12);
-        ctx.fill();
-
-        // Sideburns
-        ctx.beginPath();
-        ctx.moveTo(hx - headR * 0.96, faceY - headR * 0.10);
-        ctx.lineTo(hx - headR * 0.90, faceY + headR * 0.25);
-        ctx.lineTo(hx - headR * 0.65, faceY);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.moveTo(hx + headR * 0.96, faceY - headR * 0.10);
-        ctx.lineTo(hx + headR * 0.90, faceY + headR * 0.25);
-        ctx.lineTo(hx + headR * 0.65, faceY);
-        ctx.closePath();
-        ctx.fill();
-
-        // Forehead Bangs peeking out neatly
-        ctx.beginPath();
-        if (gender === "female") {
-          // Swept side fringe (Image 1)
-          ctx.moveTo(hx - headR * 0.80, faceY - headR * 0.30);
-          ctx.quadraticCurveTo(hx - headR * 0.20, faceY - headR * 0.05, hx + headR * 0.70, faceY - headR * 0.35);
-          ctx.lineTo(hx + headR * 0.70, faceY - headR * 0.40);
-          ctx.lineTo(hx - headR * 0.80, faceY - headR * 0.40);
-        } else if (isManager) {
-          // Manager neat side fringe (Image 2)
-          ctx.moveTo(hx - headR * 0.75, faceY - headR * 0.35);
-          ctx.lineTo(hx - headR * 0.15, faceY - headR * 0.12);
-          ctx.lineTo(hx + headR * 0.10, faceY - headR * 0.28);
-          ctx.lineTo(hx + headR * 0.55, faceY - headR * 0.14);
-          ctx.lineTo(hx + headR * 0.75, faceY - headR * 0.35);
-        } else {
-          // Male anime fringe (Image 3)
-          ctx.moveTo(hx - headR * 0.75, faceY - headR * 0.35);
-          ctx.lineTo(hx - headR * 0.35, faceY - headR * 0.10);
-          ctx.lineTo(hx - headR * 0.15, faceY - headR * 0.25);
-          ctx.lineTo(hx + headR * 0.25, faceY - headR * 0.10);
-          ctx.lineTo(hx + headR * 0.75, faceY - headR * 0.35);
-        }
-        ctx.closePath();
-        ctx.fill();
-
-        // Eyebrows (Clearly visible below bangs)
-        ctx.strokeStyle = hairColor || "#3e2723";
-        ctx.lineWidth = 1.6;
-        const eyeL = hx - headR * 0.36;
-        const eyeR = hx + headR * 0.36;
-        const browY = faceY - headR * 0.06;
-
-        ctx.beginPath();
-        ctx.moveTo(eyeL - headR * 0.15, browY - headR * 0.04);
-        ctx.quadraticCurveTo(eyeL, browY - headR * 0.12, eyeL + headR * 0.16, browY);
-        ctx.moveTo(eyeR - headR * 0.16, browY);
-        ctx.quadraticCurveTo(eyeR, browY - headR * 0.12, eyeR + headR * 0.15, browY - headR * 0.04);
-        ctx.stroke();
-
-        // Anime Expressive Eyes (Centered and bright)
-        const eyeY = faceY + headR * 0.16;
-        const eyeRadiusX = headR * 0.12;
-        const eyeRadiusY = headR * 0.17;
-
-        [eyeL, eyeR].forEach((ex) => {
-          // Dark Base
-          ctx.fillStyle = "#0f172a";
-          ctx.beginPath();
-          ctx.ellipse(ex, eyeY, eyeRadiusX, eyeRadiusY, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Iris Tint
-          ctx.fillStyle = gender === "female" ? "#06b6d4" : isManager ? "#38bdf8" : "#0d9488";
-          ctx.beginPath();
-          ctx.arc(ex, eyeY + eyeRadiusY * 0.25, eyeRadiusX * 0.82, 0, Math.PI);
-          ctx.fill();
-
-          // Sparkle Highlights
-          ctx.fillStyle = "#ffffff";
-          ctx.beginPath();
-          ctx.arc(ex + eyeRadiusX * 0.35, eyeY - eyeRadiusY * 0.35, eyeRadiusX * 0.45, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(ex - eyeRadiusX * 0.25, eyeY + eyeRadiusY * 0.25, eyeRadiusX * 0.22, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Female Eyelashes
-          if (gender === "female") {
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(ex - eyeRadiusX * 0.8, eyeY - eyeRadiusY * 0.85);
-            ctx.lineTo(ex + eyeRadiusX * 1.15, eyeY - eyeRadiusY * 0.95);
-            ctx.stroke();
-          }
-        });
-
-        // Cute Rosy Blush Marks
-        ctx.fillStyle = "rgba(244, 114, 182, 0.55)";
-        ctx.beginPath();
-        ctx.ellipse(eyeL - headR * 0.10, eyeY + headR * 0.22, headR * 0.16, headR * 0.08, 0, 0, Math.PI * 2);
-        ctx.ellipse(eyeR + headR * 0.10, eyeY + headR * 0.22, headR * 0.16, headR * 0.08, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Mouth Expressions
-        if (isManager) {
-          // Confident smile (Image 2)
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.8;
-          ctx.beginPath();
-          ctx.arc(hx, eyeY + headR * 0.28, headR * 0.16, 0.2, Math.PI - 0.2);
-          ctx.stroke();
-        } else {
-          // Cheerful open smile with tongue (Images 1 & 3)
-          ctx.fillStyle = "#991b1b";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.arc(hx, eyeY + headR * 0.28, headR * 0.17, 0.1, Math.PI - 0.1);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Tongue
-          ctx.fillStyle = "#f472b6";
-          ctx.beginPath();
-          ctx.arc(hx, eyeY + headR * 0.37, headR * 0.10, 0, Math.PI);
-          ctx.fill();
-        }
-
-        // Headgear (Positioned cleanly on top of head, never obscuring eyes!)
-        if (isManager) {
-          // Manager's Navy Peaked Pilot/Captain Cap with Gold Wings (Image 2)
-          const capBaseY = faceY - headR * 0.38;
-
-          // Visor Brim (Sleek dark glossy brim arching upwards, well above eyebrows)
-          ctx.fillStyle = "#0f172a";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.ellipse(hx, capBaseY + headR * 0.06, headR * 1.15, headR * 0.22, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          // Visor Gloss Sheen
-          ctx.fillStyle = "rgba(255, 255, 255, 0.25)";
-          ctx.beginPath();
-          ctx.ellipse(hx - headR * 0.25, capBaseY + headR * 0.04, headR * 0.50, headR * 0.08, -0.15, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Peaked Navy Crown
-          ctx.fillStyle = "#1e293b";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.moveTo(hx - headR * 1.05, capBaseY);
-          ctx.quadraticCurveTo(hx - headR * 1.35, capBaseY - headR * 0.70, hx, capBaseY - headR * 0.88);
-          ctx.quadraticCurveTo(hx + headR * 1.35, capBaseY - headR * 0.70, hx + headR * 1.05, capBaseY);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Gold Visor Trim Band
-          ctx.fillStyle = "#fbbf24";
-          ctx.strokeStyle = "#d97706";
-          ctx.lineWidth = 1.4;
-          ctx.fillRect(hx - headR * 0.95, capBaseY - headR * 0.08, headR * 1.90, headR * 0.10);
-          ctx.strokeRect(hx - headR * 0.95, capBaseY - headR * 0.08, headR * 1.90, headR * 0.10);
-
-          // Golden Winged Emblem (Wings + Central Circle from Image 2)
-          const badgeY = capBaseY - headR * 0.42;
-          ctx.fillStyle = "#f59e0b";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.4;
-          // Left Wing
-          ctx.beginPath();
-          ctx.moveTo(hx, badgeY);
-          ctx.lineTo(hx - headR * 0.42, badgeY - headR * 0.15);
-          ctx.lineTo(hx - headR * 0.18, badgeY + headR * 0.10);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          // Right Wing
-          ctx.beginPath();
-          ctx.moveTo(hx, badgeY);
-          ctx.lineTo(hx + headR * 0.42, badgeY - headR * 0.15);
-          ctx.lineTo(hx + headR * 0.18, badgeY + headR * 0.10);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          // Center Gold Circle
-          ctx.fillStyle = "#fbbf24";
-          ctx.beginPath();
-          ctx.arc(hx, badgeY, headR * 0.14, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-        } else {
-          // Agent Baseball Cap in custom assigned color (Images 1 & 3)
-          const capBaseY = faceY - headR * 0.34;
-          const color = capColor || "#ef4444";
-
-          // Curved Visor Brim
-          ctx.fillStyle = color;
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.ellipse(hx, capBaseY + headR * 0.04, headR * 1.12, headR * 0.20, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          // Subtle Visor Under-shadow
-          ctx.fillStyle = "rgba(0,0,0,0.18)";
-          ctx.beginPath();
-          ctx.ellipse(hx, capBaseY + headR * 0.06, headR * 0.90, headR * 0.12, 0, 0, Math.PI);
-          ctx.fill();
-
-          // Rounded Cap Dome
-          ctx.fillStyle = color;
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.arc(hx, capBaseY - headR * 0.05, headR * 0.90, Math.PI * 0.92, Math.PI * 2.08);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Center Seam
-          ctx.strokeStyle = "rgba(0, 0, 0, 0.25)";
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(hx, capBaseY - headR * 0.95);
-          ctx.lineTo(hx, capBaseY + headR * 0.04);
-          ctx.stroke();
-
-          // Top Squatchee Button
-          ctx.fillStyle = "#ffffff";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 1.0;
-          ctx.beginPath();
-          ctx.arc(hx, capBaseY - headR * 0.94, sc * 0.022, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          // Female Cyber Headset with Microphone (Image 1)
-          if (gender === "female") {
-            ctx.strokeStyle = "#1e293b";
-            ctx.lineWidth = 3.5;
-            ctx.beginPath();
-            ctx.arc(hx, faceY - headR * 0.18, headR * 1.06, Math.PI * 0.98, Math.PI * 1.85);
-            ctx.stroke();
-
-            const earX = hx + headR * 0.95;
-            const earY = faceY + headR * 0.08;
-            ctx.fillStyle = "#334155";
-            ctx.strokeStyle = INK;
-            ctx.lineWidth = 1.8;
-            ctx.beginPath();
-            ctx.ellipse(earX, earY, sc * 0.065, sc * 0.095, 0, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            // Microphone Boom Arm curving to mouth
-            ctx.strokeStyle = "#0f172a";
-            ctx.lineWidth = 2.0;
-            ctx.beginPath();
-            ctx.moveTo(earX, earY + sc * 0.03);
-            ctx.quadraticCurveTo(hx + headR * 0.60, eyeY + headR * 0.35, hx + headR * 0.15, eyeY + headR * 0.32);
-            ctx.stroke();
-
-            // Microphone Tip
-            ctx.fillStyle = "#0f172a";
-            ctx.beginPath();
-            ctx.arc(hx + headR * 0.15, eyeY + headR * 0.32, sc * 0.028, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Subtle Status LED on mic tip
-            ctx.fillStyle = "#38bdf8";
-            ctx.beginPath();
-            ctx.arc(hx + headR * 0.13, eyeY + headR * 0.32, 1.5, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        // Overhead Name Badge Pill
-        const badgeY = faceY - headR * 1.48;
-        const labelText = isManager ? "👑 AMACTI Manager" : codeName;
-        ctx.font = '900 9px "Inter", monospace, sans-serif';
-        const tw = ctx.measureText(labelText).width;
-        const bw = tw + 10;
-        const bh = 15;
-
-        ctx.fillStyle = isManager ? "#1e293b" : isWorking ? "#0891b2" : isDone ? "#059669" : "rgba(255, 255, 255, 0.92)";
-        ctx.strokeStyle = isManager ? "#fbbf24" : INK;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.roundRect(hx - bw * 0.5, badgeY - bh * 0.5, bw, bh, 4);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = isManager ? "#fbbf24" : (isWorking || isDone) ? "#ffffff" : INK;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(labelText, hx, badgeY + 0.5);
-
-        // Animated Question Mark "?" above head when active/working (Image 1)
-        if (isWorking) {
-          const qmY = badgeY - 14 + Math.sin(animTime * 6) * 3;
-          ctx.font = '900 16px "Inter", sans-serif';
-          ctx.fillStyle = "#c084fc";
-          ctx.strokeStyle = INK;
-          ctx.lineWidth = 2.5;
-          ctx.strokeText("?", hx, qmY);
-          ctx.fillText("?", hx, qmY);
-        }
-
-        ctx.restore();
-      };
-
-      // ── Physical Coordinates for Simulation Walk Relay ──
-      const WS_DESKS = [
-        { x: -3.20, z: -2.35 }, // WS-1: Desk 01
-        { x:  0.00, z: -2.65 }, // WS-2: Desk 02
-        { x:  3.15, z: -2.35 }, // WS-3: Desk 03
-        { x: -2.75, z:  0.00 }, // WS-4: Desk 04
-        { x:  2.50, z: -0.20 }, // WS-5: Desk 05
-        { x: -3.20, z:  3.55 }, // WS-6: Desk 06
-        { x:  0.00, z:  3.85 }, // WS-7: Desk 07
-        { x:  3.15, z:  3.55 }  // WS-8: Desk 08
-      ];
-
-      // Gathering assembly spots circling around central hologram desk
-      const GATHER_POS = [
-        { x: -1.35, z: -0.90 }, // WS-1 (in front of manager across table)
-        { x: -0.50, z: -1.10 }, // WS-2
-        { x:  0.50, z: -1.10 }, // WS-3
-        { x:  1.35, z: -0.90 }, // WS-4
-        { x:  1.60, z:  0.20 }, // WS-5
-        { x: -1.60, z:  0.20 }, // WS-6
-        { x: -1.05, z:  0.90 }, // WS-7
-        { x:  1.05, z:  0.90 }  // WS-8
-      ];
-
-      // Visitor standing spots next to desks during handover
-      const HANDOFF_SPOTS = [
-        { x: -2.55, z: -2.35 }, // at Desk 01
-        { x: -0.65, z: -2.65 }, // at Desk 02
-        { x:  2.55, z: -2.35 }, // at Desk 03
-        { x: -2.75, z:  0.65 }, // at Desk 04
-        { x:  2.50, z:  0.45 }, // at Desk 05
-        { x: -2.55, z:  3.55 }, // at Desk 06
-        { x: -0.65, z:  3.85 }, // at Desk 07
-        { x:  2.55, z:  3.55 }  // at Desk 08
-      ];
-
-      const curPhase = sRef.current.phase || phase;
-      const curProg = sRef.current.progress !== undefined ? sRef.current.progress : progress;
-      const curActiveIdx = sRef.current.activeIdx !== undefined ? sRef.current.activeIdx : activeIdx;
-
-      // Compute dynamic character positions and relay states
-      const characterDefs = [
-        // 1 AMACTI Manager at Central Hologram Desk
-        {
-          id: "mgr",
-          name: "AMACTI Manager",
-          codeName: "AMACTI",
-          isManager: true,
-          gender: "male",
-          capColor: "#1e293b",
-          x: 0.00,
-          y: 0.00,
-          z: 1.15,
-          isWorking: curPhase === 'DASHBOARD_READY',
-          isDone: curPhase === 'DASHBOARD_READY',
-          mgrHandingOver: curPhase === 'CALL_MEETING' && curProg >= 0.70,
-          mgrReceiving: curPhase === 'RETURN_TO_MANAGER' && curProg >= 0.70,
-          mgrHasFile: (curPhase === 'FLY_TO_DESK') || (curPhase === 'CALL_MEETING' && curProg < 0.85) || (curPhase === 'RETURN_TO_MANAGER' && curProg >= 0.85)
-        }
-      ];
-
-      // Static agent metadata
-      const AGENT_METAS = [
-        { id: "ws1", name: "Domain Inspector", codeName: "RECON",  gender: "male",   capColor: "#2563eb", hairColor: "#3e2723" },
-        { id: "ws2", name: "Network Scanner",  codeName: "SCAN",   gender: "female", capColor: "#ec4899", hairColor: "#f472b6" },
-        { id: "ws3", name: "SSL Verifier",     codeName: "CERTZ",  gender: "male",   capColor: "#f59e0b", hairColor: "#271c19" },
-        { id: "ws4", name: "Phishing Detector",codeName: "LURE",   gender: "female", capColor: "#8b5cf6", hairColor: "#a78bfa" },
-        { id: "ws5", name: "Malware Analyzer", codeName: "VENOM",  gender: "male",   capColor: "#10b981", hairColor: "#3e2723" },
-        { id: "ws6", name: "Reputation Checker",codeName: "TRUST",  gender: "female", capColor: "#ef4444", hairColor: "#fb7185" },
-        { id: "ws7", name: "Redirect Tracer",  codeName: "TRACE",  gender: "male",   capColor: "#f97316", hairColor: "#271c19" },
-        { id: "ws8", name: "Report Compiler",  codeName: "SCRIBE", gender: "female", capColor: "#06b6d4", hairColor: "#38bdf8" }
-      ];
-
-      // Calculate dynamic positions & animation states for all 8 agents
-      AGENT_METAS.forEach((meta, i) => {
-        let cx = WS_DESKS[i].x;
-        let cz = WS_DESKS[i].z;
-        let isWalking = false;
-        let hasFile = false;
-        let isHandingOver = false;
-        let isReceiving = false;
-        let isWorking = false;
-        let isDone = Boolean(agents[i]?.done || agents[i]?.score > 0);
-
-        if (curPhase === 'IDLE') {
-          cx = WS_DESKS[i].x;
-          cz = WS_DESKS[i].z;
-        } else if (curPhase === 'FLY_TO_DESK') {
-          // Project arrives at middle desk; agents start moving to assemble
-          const t = Math.min(1, curProg * 0.45);
-          cx = lerp(WS_DESKS[i].x, GATHER_POS[i].x, easeInOut(t));
-          cz = lerp(WS_DESKS[i].z, GATHER_POS[i].z, easeInOut(t));
-          isWalking = t > 0.05;
-        } else if (curPhase === 'CALL_MEETING') {
-          // All 8 agents gather around central table, manager hands over to Agent 1
-          if (curProg < 0.70) {
-            const t = curProg / 0.70;
-            cx = lerp(WS_DESKS[i].x, GATHER_POS[i].x, easeInOut(t));
-            cz = lerp(WS_DESKS[i].z, GATHER_POS[i].z, easeInOut(t));
-            isWalking = true;
-          } else {
-            cx = GATHER_POS[i].x;
-            cz = GATHER_POS[i].z;
-            isWalking = false;
-            if (i === 0 && curProg >= 0.70) {
-              isReceiving = true;
-              if (curProg >= 0.85) hasFile = true;
-            }
-          }
-        } else if (curPhase === 'AGENT_WORK') {
-          if (curActiveIdx === 0) {
-            // Agent 1 walks with file to Desk 01; others return to their desks
-            if (curProg < 0.35) {
-              const t = curProg / 0.35;
-              cx = lerp(GATHER_POS[i].x, WS_DESKS[i].x, easeInOut(t));
-              cz = lerp(GATHER_POS[i].z, WS_DESKS[i].z, easeInOut(t));
-              isWalking = true;
-              if (i === 0) hasFile = true;
-            } else {
-              cx = WS_DESKS[i].x;
-              cz = WS_DESKS[i].z;
-              isWalking = false;
-              if (i === 0) {
-                isWorking = true;
-                hasFile = false; // file rests on desk!
-              }
-            }
-          } else {
-            cx = WS_DESKS[i].x;
-            cz = WS_DESKS[i].z;
-            isWalking = false;
-            if (i === curActiveIdx) {
-              isWorking = true;
-              hasFile = false; // file rests on desk!
-            }
-          }
-        } else if (curPhase === 'PASS_TO_RIGHT') {
-          const senderIdx = curActiveIdx;
-          const receiverIdx = curActiveIdx + 1;
-          if (i === senderIdx) {
-            // Current agent leaves workplace, walks to next agent's desk holding file
-            const targetSpot = HANDOFF_SPOTS[receiverIdx];
-            const t = easeInOut(curProg);
-            cx = lerp(WS_DESKS[senderIdx].x, targetSpot.x, t);
-            cz = lerp(WS_DESKS[senderIdx].z, targetSpot.z, t);
-            isWalking = true;
-            hasFile = true;
-            if (curProg >= 0.75) isHandingOver = true;
-          } else if (i === receiverIdx) {
-            cx = WS_DESKS[receiverIdx].x;
-            cz = WS_DESKS[receiverIdx].z;
-            if (curProg >= 0.75) isReceiving = true;
-          } else {
-            cx = WS_DESKS[i].x;
-            cz = WS_DESKS[i].z;
-          }
-        } else if (curPhase === 'RETURN_TO_DESK') {
-          // First agent walks back to his own desk ("come back to his place")
-          // Second agent sits down with file and starts working!
-          const returningIdx = curActiveIdx;
-          const nextWorkerIdx = curActiveIdx + 1;
-          if (i === returningIdx) {
-            const fromSpot = HANDOFF_SPOTS[nextWorkerIdx];
-            const t = easeInOut(curProg);
-            cx = lerp(fromSpot.x, WS_DESKS[returningIdx].x, t);
-            cz = lerp(fromSpot.z, WS_DESKS[returningIdx].z, t);
-            isWalking = true;
-            hasFile = false;
-          } else if (i === nextWorkerIdx) {
-            cx = WS_DESKS[nextWorkerIdx].x;
-            cz = WS_DESKS[nextWorkerIdx].z;
-            isWorking = true; // starts working!
-            hasFile = false;
-          } else {
-            cx = WS_DESKS[i].x;
-            cz = WS_DESKS[i].z;
-          }
-        } else if (curPhase === 'RETURN_TO_MANAGER') {
-          // Final agent (WS-8 SCRIBE) walks to middle desk and hands over to AMACTI Manager
-          if (i === 7) {
-            const t = easeInOut(curProg);
-            cx = lerp(WS_DESKS[7].x, 0.45, t);
-            cz = lerp(WS_DESKS[7].z, 1.15, t);
-            isWalking = true;
-            hasFile = true;
-            if (curProg >= 0.70) isHandingOver = true;
-          } else {
-            cx = WS_DESKS[i].x;
-            cz = WS_DESKS[i].z;
-          }
-        } else if (curPhase === 'DASHBOARD_READY') {
-          cx = WS_DESKS[i].x;
-          cz = WS_DESKS[i].z;
-          isDone = true;
-        }
-
-        characterDefs.push({
-          ...meta,
-          x: cx,
-          y: 0.00,
-          z: cz,
-          isWalking,
-          hasFile,
-          isHandingOver,
-          isReceiving,
-          isWorking,
-          isDone
-        });
-      });
-
-      // Render Tabletop Dossier on active desk or central table
-      if (curPhase === 'AGENT_WORK' && (curActiveIdx > 0 || curProg >= 0.35)) {
-        const d = desks[curActiveIdx];
-        if (d) {
-          overlays.push({
-            depth: project3D(d.x, 0.78, d.z).depth,
-            draw: () => {
-              const pt = project3D(d.x + 0.16, 0.77, d.z + 0.12);
-              drawFileFolder(pt.sx, pt.sy, pt.scale, false, d.rot);
-            }
-          });
-        }
-      } else if (curPhase === 'FLY_TO_DESK' || (curPhase === 'CALL_MEETING' && curProg < 0.75) || curPhase === 'DASHBOARD_READY') {
-        overlays.push({
-          depth: project3D(0, 0.90, 0).depth,
-          draw: () => {
-            const pt = project3D(0.00, 0.92, 0.18);
-            drawFileFolder(pt.sx, pt.sy, pt.scale, false, 0);
-          }
-        });
-      }
-
-      characterDefs.forEach((char) => {
-        const p = project3D(char.x, 0.90, char.z);
-        sRef.current.hitZones.push({ id: char.id, sx: p.sx, sy: p.sy, r: 35 * sRef.current.zoom });
-
-        overlays.push({
-          depth: project3D(char.x, 0.65, char.z).depth,
-          draw: () => {
-            draw3DChibiCharacter({ ...char, animTime: nowSec });
-          }
-        });
-      });
-      // Depth Sort & Draw
+      // Depth Sort & Draw Furniture
       allFaces.sort((a, b) => b.depth - a.depth);
       for (const f of allFaces) drawPolyFace(f);
 
@@ -1927,7 +940,577 @@ export default function IsometricOfficeCanvas({
       for (const ov of overlays) ov.draw();
     };
 
-    // Render Volumetric 3D Hologram
+    // ── Obstacle-Free Ring-Aisle Navigation & 3D Character Kinematics ─────────
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const easeInOut = (t) => {
+      const ct = clamp01(t);
+      return ct < 0.5 ? 2 * ct * ct : -1 + (4 - 2 * ct) * ct;
+    };
+    const shortestAngleLerp = (cur, target, alpha) => {
+      let diff = ((target - cur + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      return cur + diff * alpha;
+    };
+    const damp = (cur, target, lambda, dt) => lerp(cur, target, 1 - Math.exp(-lambda * dt));
+
+    // Gathering spots circling the Central Hologram Desk (agent-1 stands beside AMACTI Manager for crisp handover)
+    const GATHER_POS = [
+      { x: -0.96, z:  1.18 }, // WS-1 (front-left beside Manager)
+      { x: -1.70, z:  0.42 }, // WS-2 (left of table)
+      { x: -1.45, z: -0.98 }, // WS-3 (back-left)
+      { x: -0.52, z: -1.14 }, // WS-4 (back-center-left)
+      { x:  0.52, z: -1.14 }, // WS-5 (back-center-right)
+      { x:  1.45, z: -0.98 }, // WS-6 (back-right)
+      { x:  1.70, z:  0.42 }, // WS-7 (right of table)
+      { x:  0.96, z:  1.18 }  // WS-8 (front-right)
+    ];
+
+    const RING_NODES = [
+      { x: -1.80, z: -1.32 }, // 0: NW
+      { x:  0.00, z: -1.42 }, // 1: N
+      { x:  1.80, z: -1.32 }, // 2: NE
+      { x:  1.80, z:  1.32 }, // 3: SE
+      { x:  0.00, z:  1.42 }, // 4: S
+      { x: -1.80, z:  1.32 }  // 5: SW
+    ];
+
+    // Segment vs Central Hologram Table AABB ([-1.50, 1.50] x [-0.94, 0.94]) intersection test
+    const hitsCentralTable = (p1, p2) => {
+      const minX = -1.50, maxX = 1.50, minZ = -0.94, maxZ = 0.94;
+      let t0 = 0, t1 = 1;
+      const dx = p2.x - p1.x, dz = p2.z - p1.z;
+      const checks = [
+        [-dx, p1.x - minX],
+        [ dx, maxX - p1.x],
+        [-dz, p1.z - minZ],
+        [ dz, maxZ - p1.z]
+      ];
+      for (const [p, q] of checks) {
+        if (Math.abs(p) < 1e-6) {
+          if (q < 0) return false;
+        } else {
+          const r = q / p;
+          if (p < 0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+          } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+          }
+        }
+      }
+      return t0 <= t1;
+    };
+
+    const buildAislePath = (from, to) => {
+      const dDirect = Math.hypot(to.x - from.x, to.z - from.z);
+      if (dDirect < 0.05 || !hitsCentralTable(from, to)) {
+        return [from, to];
+      }
+      const pts = [from, ...RING_NODES, to];
+      const n = pts.length;
+      const dist = new Array(n).fill(Infinity);
+      const prev = new Array(n).fill(-1);
+      const visited = new Array(n).fill(false);
+      dist[0] = 0;
+
+      for (let step = 0; step < n; step++) {
+        let u = -1;
+        for (let i = 0; i < n; i++) {
+          if (!visited[i] && (u === -1 || dist[i] < dist[u])) u = i;
+        }
+        if (u === -1 || dist[u] === Infinity || u === n - 1) break;
+        visited[u] = true;
+        for (let v = 0; v < n; v++) {
+          if (visited[v] || u === v) continue;
+          if (!hitsCentralTable(pts[u], pts[v])) {
+            const w = Math.hypot(pts[v].x - pts[u].x, pts[v].z - pts[u].z);
+            if (dist[u] + w < dist[v]) {
+              dist[v] = dist[u] + w;
+              prev[v] = u;
+            }
+          }
+        }
+      }
+
+      if (prev[n - 1] === -1) return [from, to];
+      const path = [];
+      for (let cur = n - 1; cur !== -1; cur = prev[cur]) path.push(pts[cur]);
+      return path.reverse();
+    };
+
+    const samplePolyline = (pts, rawT) => {
+      const t = easeInOut(rawT);
+      if (pts.length < 2) return { x: pts[0].x, z: pts[0].z, tx: 0, tz: 0, moving: false };
+      let total = 0;
+      const segLens = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+        segLens.push(l);
+        total += l;
+      }
+      if (total < 1e-4) return { x: pts[pts.length - 1].x, z: pts[pts.length - 1].z, tx: 0, tz: 0, moving: false };
+
+      let targetDist = t * total;
+      for (let i = 0; i < segLens.length; i++) {
+        const l = segLens[i];
+        if (targetDist <= l || i === segLens.length - 1) {
+          const st = l > 1e-5 ? targetDist / l : 1;
+          const dx = pts[i + 1].x - pts[i].x;
+          const dz = pts[i + 1].z - pts[i].z;
+          return {
+            x: pts[i].x + dx * st,
+            z: pts[i].z + dz * st,
+            tx: l > 1e-5 ? dx / l : 0,
+            tz: l > 1e-5 ? dz / l : 0,
+            moving: rawT > 0.01 && rawT < 0.99
+          };
+        }
+        targetDist -= l;
+      }
+      return { x: pts[pts.length - 1].x, z: pts[pts.length - 1].z, tx: 0, tz: 0, moving: false };
+    };
+
+    const AGENT_METAS = [
+      { id: "ws1", codeName: "RECON" },
+      { id: "ws2", codeName: "SCAN" },
+      { id: "ws3", codeName: "CERTZ" },
+      { id: "ws4", codeName: "LURE" },
+      { id: "ws5", codeName: "VENOM" },
+      { id: "ws6", codeName: "TRUST" },
+      { id: "ws7", codeName: "TRACE" },
+      { id: "ws8", codeName: "SCRIBE" }
+    ];
+
+    const MGR_IDLE_POS = { x: 0.48, z: 1.24 };
+    const MGR_BRIEF_POS = { x: -0.18, z: 1.18 };
+
+    const updateCharactersAndThree = (nowSec, dt) => {
+      const curPhase = sRef.current.phase || 'IDLE';
+      const curProg = sRef.current.progress ?? 0;
+      const curActiveIdx = sRef.current.activeIdx ?? 0;
+      const curAgents = sRef.current.agents || AGENT_DEFS;
+
+      // Snapshot current positions whenever phase or activeIdx changes so nobody ever teleports
+      const phaseChanged = curPhase !== prevPhaseTracker || curActiveIdx !== prevActiveTracker;
+      if (phaseChanged) {
+        Object.keys(animMap).forEach((k) => {
+          animMap[k].segFrom = { x: animMap[k].x, z: animMap[k].z };
+        });
+        prevPhaseTracker = curPhase;
+        prevActiveTracker = curActiveIdx;
+      }
+
+      const badges = [];
+      let dossierState = { mode: 'hidden', x: 0, y: 0.92, z: 0.25, yaw: 0 };
+
+      // 1) AMACTI Manager Target & Pose
+      const mgr = animMap.mgr;
+      let mgrTarget = { ...MGR_IDLE_POS };
+      let mgrDesiredYaw = -0.25;
+      let mgrTargetReach = 0;
+      let mgrWorking = false;
+      let mgrDone = curPhase === 'DASHBOARD_READY';
+
+      if (curPhase === 'IDLE') {
+        mgrTarget = MGR_IDLE_POS;
+        mgrDesiredYaw = Math.sin(nowSec * 0.5) * 0.18 - 0.15;
+      } else if (curPhase === 'FLY_TO_DESK') {
+        const s = samplePolyline(buildAislePath(mgr.segFrom, MGR_BRIEF_POS), curProg);
+        mgrTarget = { x: s.x, z: s.z };
+        mgrDesiredYaw = s.moving ? Math.atan2(s.tx, s.tz) : Math.PI;
+        dossierState = { mode: 'table', x: -0.18, y: 0.92 + (1 - easeInOut(curProg)) * 0.55, z: 0.22, yaw: 0.1 };
+      } else if (curPhase === 'CALL_MEETING') {
+        mgrTarget = MGR_BRIEF_POS;
+        if (curProg < 0.65) {
+          mgrDesiredYaw = Math.PI * 0.92;
+          dossierState = { mode: 'table', x: -0.18, y: 0.92, z: 0.22, yaw: 0.1 };
+        } else {
+          // Turn toward Agent 1 at GATHER_POS[0] and hand over the 3D dossier
+          mgrDesiredYaw = Math.atan2(GATHER_POS[0].x - mgr.x, GATHER_POS[0].z - mgr.z);
+          mgrTargetReach = 1;
+          if (curProg < 0.86) {
+            dossierState = { mode: 'carrier', charId: 'mgr' };
+          } else {
+            dossierState = { mode: 'carrier', charId: 'ws1' };
+          }
+        }
+      } else if (curPhase === 'AGENT_WORK' || curPhase === 'PASS_TO_RIGHT' || curPhase === 'RETURN_TO_DESK') {
+        mgrTarget = { x: 0.0, z: 1.22 };
+        const watchDesk = deskPositions[Math.min(7, curActiveIdx)];
+        mgrDesiredYaw = Math.atan2(watchDesk.x - mgr.x, watchDesk.z - mgr.z);
+      } else if (curPhase === 'RETURN_TO_MANAGER') {
+        mgrTarget = MGR_BRIEF_POS;
+        const a8 = animMap.ws8;
+        mgrDesiredYaw = Math.atan2(a8.x - mgr.x, a8.z - mgr.z);
+        if (curProg >= 0.68) mgrTargetReach = 1;
+      } else if (curPhase === 'DASHBOARD_READY') {
+        mgrTarget = { x: -0.62, z: 1.22 };
+        mgrDesiredYaw = 0.35;
+        mgrWorking = true;
+        mgrTargetReach = 0.22 + 0.06 * Math.sin(nowSec * 3.0);
+        dossierState = { mode: 'table', x: 0.0, y: 0.92, z: 0.24, yaw: 0 };
+      }
+
+      const mDx = mgrTarget.x - mgr.x;
+      const mDz = mgrTarget.z - mgr.z;
+      mgr.x = curPhase === 'CALL_MEETING' || curPhase === 'RETURN_TO_MANAGER' ? damp(mgr.x, mgrTarget.x, 12, dt) : mgrTarget.x;
+      mgr.z = curPhase === 'CALL_MEETING' || curPhase === 'RETURN_TO_MANAGER' ? damp(mgr.z, mgrTarget.z, 12, dt) : mgrTarget.z;
+      const mgrStepDist = Math.hypot(mgr.x - mgr.prevX, mgr.z - mgr.prevZ);
+      const mgrSpeed = dt > 1e-4 ? mgrStepDist / dt : 0;
+      mgr.motion = damp(mgr.motion, clamp01(mgrSpeed / 1.5), 14, dt);
+      mgr.stride += mgrStepDist * 5.2;
+      mgr.reach = damp(mgr.reach, mgrTargetReach, 12, dt);
+      mgr.yaw = shortestAngleLerp(mgr.yaw, mgrDesiredYaw, 1 - Math.exp(-10 * dt));
+      mgr.prevX = mgr.x;
+      mgr.prevZ = mgr.z;
+
+      charModels.mgr.object.position.set(mgr.x, 0, mgr.z);
+      charModels.mgr.object.rotation.y = mgr.yaw;
+      charModels.mgr.setPose({
+        seat: 0,
+        motion: mgr.motion,
+        stride: mgr.stride,
+        reach: mgr.reach,
+        typing: 0,
+        time: nowSec
+      });
+
+      const mgrHead = project3D(mgr.x, 1.62, mgr.z);
+      sRef.current.hitZones.push({ id: 'mgr', sx: mgrHead.sx, sy: project3D(mgr.x, 0.85, mgr.z).sy, r: 34 * sRef.current.zoom });
+      badges.push({
+        id: 'mgr',
+        sx: mgrHead.sx,
+        sy: mgrHead.sy,
+        label: '👑 AMACTI Manager',
+        isManager: true,
+        isWorking: mgrWorking,
+        isDone: mgrDone
+      });
+
+      // 2) All 8 Specialist Agents Kinematic Loop
+      deskPositions.forEach((dp, i) => {
+        const key = `ws${i + 1}`;
+        const st = animMap[key];
+        const ag = curAgents[i] || AGENT_DEFS[i];
+
+        let tx = dp.seatPos.x;
+        let tz = dp.seatPos.z;
+        let desiredYaw = dp.seatYaw;
+        let targetSeat = 1;
+        let targetReach = 0;
+        let targetTyping = 0;
+        let isWorking = false;
+        let isDone = Boolean(ag.done || ag.score > 0);
+
+        if (curPhase === 'IDLE') {
+          tx = dp.seatPos.x;
+          tz = dp.seatPos.z;
+          desiredYaw = dp.seatYaw;
+          targetSeat = 1;
+        } else if (curPhase === 'FLY_TO_DESK') {
+          // Stand up from chair (0..0.25), then walk into ring aisle toward Central Hologram Desk
+          targetSeat = curProg < 0.25 ? 1 - curProg / 0.25 : 0;
+          const walkT = clamp01((curProg - 0.15) / 0.85) * 0.45;
+          const path = [st.segFrom, dp.sidePos, ...buildAislePath(dp.sidePos, GATHER_POS[i]).slice(1)];
+          const s = samplePolyline(path, walkT);
+          tx = s.x;
+          tz = s.z;
+          desiredYaw = Math.hypot(s.tx, s.tz) > 0.01 ? Math.atan2(s.tx, s.tz) : Math.atan2(-tx, -tz);
+        } else if (curPhase === 'CALL_MEETING') {
+          targetSeat = 0;
+          if (curProg < 0.68) {
+            const path = buildAislePath(st.segFrom, GATHER_POS[i]);
+            const s = samplePolyline(path, curProg / 0.68);
+            tx = s.x;
+            tz = s.z;
+            desiredYaw = s.moving && Math.hypot(s.tx, s.tz) > 0.01 ? Math.atan2(s.tx, s.tz) : Math.atan2(-tx, -tz);
+          } else {
+            tx = GATHER_POS[i].x;
+            tz = GATHER_POS[i].z;
+            if (i === 0) {
+              // Face AMACTI Manager and reach out to take the 3D dossier!
+              desiredYaw = Math.atan2(mgr.x - tx, mgr.z - tz);
+              targetReach = 1;
+            } else {
+              desiredYaw = Math.atan2(-tx, -tz);
+            }
+          }
+        } else if (curPhase === 'AGENT_WORK') {
+          if (curActiveIdx === 0) {
+            if (curProg < 0.42) {
+              // Everyone walks cleanly back around the ring aisle to their desk side, then chair
+              const pT = curProg / 0.42;
+              const path = [...buildAislePath(st.segFrom, dp.sidePos), dp.seatPos];
+              const s = samplePolyline(path, pT);
+              tx = s.x;
+              tz = s.z;
+              targetSeat = pT > 0.82 ? (pT - 0.82) / 0.18 : 0;
+              desiredYaw = pT > 0.84 ? dp.seatYaw : Math.hypot(s.tx, s.tz) > 0.01 ? Math.atan2(s.tx, s.tz) : dp.seatYaw;
+              if (i === 0) {
+                targetReach = 0.45;
+                dossierState = { mode: 'carrier', charId: 'ws1' };
+              }
+            } else {
+              tx = dp.seatPos.x;
+              tz = dp.seatPos.z;
+              desiredYaw = dp.seatYaw;
+              targetSeat = 1;
+              if (i === 0) {
+                isWorking = true;
+                targetTyping = 1;
+                dossierState = { mode: 'table', x: dp.fileSpot.x, y: dp.fileSpot.y, z: dp.fileSpot.z, yaw: dp.rot };
+              }
+            }
+          } else {
+            tx = dp.seatPos.x;
+            tz = dp.seatPos.z;
+            desiredYaw = dp.seatYaw;
+            targetSeat = 1;
+            if (i === curActiveIdx) {
+              isWorking = true;
+              targetTyping = 1;
+              dossierState = { mode: 'table', x: dp.fileSpot.x, y: dp.fileSpot.y, z: dp.fileSpot.z, yaw: dp.rot };
+            }
+          }
+        } else if (curPhase === 'PASS_TO_RIGHT') {
+          const senderIdx = curActiveIdx;
+          const receiverIdx = curActiveIdx + 1;
+          const receiverSide = deskPositions[receiverIdx]?.sidePos || dp.sidePos;
+          const handoffSpot = deskPositions[receiverIdx]?.handoffPos || dp.handoffPos;
+
+          if (i === senderIdx) {
+            // Stand up (0..0.14), walk around aisle to next agent's desk (0.14..0.78), turn & hand over (0.78..1)
+            targetSeat = curProg < 0.14 ? 1 - curProg / 0.14 : 0;
+            if (curProg < 0.14) {
+              const s = samplePolyline([st.segFrom, dp.sidePos], curProg / 0.14);
+              tx = s.x;
+              tz = s.z;
+              desiredYaw = Math.atan2(dp.sidePos.x - st.segFrom.x, dp.sidePos.z - st.segFrom.z);
+            } else if (curProg < 0.80) {
+              const path = buildAislePath(dp.sidePos, handoffSpot);
+              const s = samplePolyline(path, (curProg - 0.14) / 0.66);
+              tx = s.x;
+              tz = s.z;
+              desiredYaw = Math.hypot(s.tx, s.tz) > 0.01 ? Math.atan2(s.tx, s.tz) : dp.seatYaw;
+              targetReach = 0.45;
+            } else {
+              tx = handoffSpot.x;
+              tz = handoffSpot.z;
+              desiredYaw = Math.atan2(receiverSide.x - tx, receiverSide.z - tz);
+              targetReach = 1;
+            }
+            if (curProg < 0.90) {
+              dossierState = { mode: 'carrier', charId: `ws${senderIdx + 1}` };
+            } else {
+              dossierState = { mode: 'carrier', charId: `ws${receiverIdx + 1}` };
+            }
+          } else if (i === receiverIdx) {
+            // Receiver sits until sender nears (0..0.50), then steps beside chair & extends arms to receive!
+            if (curProg < 0.50) {
+              tx = dp.seatPos.x;
+              tz = dp.seatPos.z;
+              desiredYaw = dp.seatYaw;
+              targetSeat = 1;
+            } else {
+              const s = samplePolyline([dp.seatPos, dp.sidePos], clamp01((curProg - 0.50) / 0.25));
+              tx = s.x;
+              tz = s.z;
+              targetSeat = curProg < 0.68 ? 1 - (curProg - 0.50) / 0.18 : 0;
+              desiredYaw = Math.atan2(handoffSpot.x - tx, handoffSpot.z - tz);
+              if (curProg >= 0.72) targetReach = 1;
+            }
+          } else {
+            tx = dp.seatPos.x;
+            tz = dp.seatPos.z;
+            desiredYaw = dp.seatYaw;
+            targetSeat = 1;
+          }
+        } else if (curPhase === 'RETURN_TO_DESK') {
+          const returningIdx = curActiveIdx;
+          const nextWorkerIdx = curActiveIdx + 1;
+          if (i === returningIdx) {
+            // Walk back around aisle to own desk side, step onto chair, sit down!
+            if (curProg < 0.82) {
+              const path = buildAislePath(st.segFrom, dp.sidePos);
+              const s = samplePolyline(path, curProg / 0.82);
+              tx = s.x;
+              tz = s.z;
+              targetSeat = 0;
+              desiredYaw = Math.hypot(s.tx, s.tz) > 0.01 ? Math.atan2(s.tx, s.tz) : dp.seatYaw;
+            } else {
+              const sub = (curProg - 0.82) / 0.18;
+              const s = samplePolyline([dp.sidePos, dp.seatPos], sub);
+              tx = s.x;
+              tz = s.z;
+              targetSeat = sub;
+              desiredYaw = dp.seatYaw;
+            }
+          } else if (i === nextWorkerIdx) {
+            // Receiver steps into chair, sits down (0..0.28), places file, starts typing!
+            if (curProg < 0.28) {
+              const sub = curProg / 0.28;
+              const s = samplePolyline([st.segFrom, dp.seatPos], sub);
+              tx = s.x;
+              tz = s.z;
+              targetSeat = sub;
+              desiredYaw = dp.seatYaw;
+              targetReach = 0.45 * (1 - sub);
+              dossierState = { mode: 'carrier', charId: `ws${nextWorkerIdx + 1}` };
+            } else {
+              tx = dp.seatPos.x;
+              tz = dp.seatPos.z;
+              desiredYaw = dp.seatYaw;
+              targetSeat = 1;
+              isWorking = true;
+              targetTyping = 1;
+              dossierState = { mode: 'table', x: dp.fileSpot.x, y: dp.fileSpot.y, z: dp.fileSpot.z, yaw: dp.rot };
+            }
+          } else {
+            tx = dp.seatPos.x;
+            tz = dp.seatPos.z;
+            desiredYaw = dp.seatYaw;
+            targetSeat = 1;
+          }
+        } else if (curPhase === 'RETURN_TO_MANAGER') {
+          if (i === 7) {
+            // Agent 8 (SCRIBE) stands up, walks around aisle to central desk beside Manager, and hands over dossier
+            const mgrMeetSpot = { x: 0.72, z: 1.18 };
+            targetSeat = curProg < 0.14 ? 1 - curProg / 0.14 : 0;
+            if (curProg < 0.14) {
+              const s = samplePolyline([st.segFrom, dp.sidePos], curProg / 0.14);
+              tx = s.x;
+              tz = s.z;
+              desiredYaw = Math.atan2(dp.sidePos.x - st.segFrom.x, dp.sidePos.z - st.segFrom.z);
+            } else if (curProg < 0.76) {
+              const path = buildAislePath(dp.sidePos, mgrMeetSpot);
+              const s = samplePolyline(path, (curProg - 0.14) / 0.62);
+              tx = s.x;
+              tz = s.z;
+              desiredYaw = Math.hypot(s.tx, s.tz) > 0.01 ? Math.atan2(s.tx, s.tz) : 0;
+              targetReach = 0.45;
+            } else {
+              tx = mgrMeetSpot.x;
+              tz = mgrMeetSpot.z;
+              desiredYaw = Math.atan2(mgr.x - tx, mgr.z - tz);
+              targetReach = 1;
+            }
+            if (curProg < 0.88) {
+              dossierState = { mode: 'carrier', charId: 'ws8' };
+            } else {
+              dossierState = { mode: 'carrier', charId: 'mgr' };
+            }
+          } else {
+            tx = dp.seatPos.x;
+            tz = dp.seatPos.z;
+            desiredYaw = dp.seatYaw;
+            targetSeat = 1;
+          }
+        } else if (curPhase === 'DASHBOARD_READY') {
+          isDone = true;
+          // Smoothly walk back & sit down if Agent 8 is still near center desk
+          const distHome = Math.hypot(dp.seatPos.x - st.x, dp.seatPos.z - st.z);
+          if (distHome > 0.12) {
+            const stepLen = Math.min(distHome, dt * 3.4);
+            const path = buildAislePath({ x: st.x, z: st.z }, dp.seatPos);
+            const nextWp = path[1] || dp.seatPos;
+            const dWp = Math.hypot(nextWp.x - st.x, nextWp.z - st.z);
+            tx = st.x + ((nextWp.x - st.x) / (dWp || 1)) * Math.min(dWp, stepLen);
+            tz = st.z + ((nextWp.z - st.z) / (dWp || 1)) * Math.min(dWp, stepLen);
+            targetSeat = distHome < 0.45 ? 1 - distHome / 0.45 : 0;
+            desiredYaw = Math.atan2(nextWp.x - st.x, nextWp.z - st.z);
+          } else {
+            tx = dp.seatPos.x;
+            tz = dp.seatPos.z;
+            desiredYaw = dp.seatYaw;
+            targetSeat = 1;
+          }
+        }
+
+        // Apply smooth physics & kinematics
+        st.x = curPhase === 'DASHBOARD_READY' ? tx : damp(st.x, tx, 26, dt);
+        st.z = curPhase === 'DASHBOARD_READY' ? tz : damp(st.z, tz, 26, dt);
+        const stepDist = Math.hypot(st.x - st.prevX, st.z - st.prevZ);
+        const speed = dt > 1e-4 ? stepDist / dt : 0;
+        st.motion = damp(st.motion, clamp01(speed / 1.5), 14, dt);
+        st.stride += stepDist * 5.2;
+        st.seat = damp(st.seat, targetSeat, 12, dt);
+        st.reach = damp(st.reach, targetReach, 12, dt);
+        st.typing = damp(st.typing, targetTyping, 14, dt);
+        st.yaw = shortestAngleLerp(st.yaw, desiredYaw, 1 - Math.exp(-12 * dt));
+        st.prevX = st.x;
+        st.prevZ = st.z;
+
+        const charObj = charModels[key];
+        charObj.object.position.set(st.x, 0.14 * st.seat, st.z);
+        charObj.object.rotation.y = st.yaw;
+        charObj.setPose({
+          seat: st.seat,
+          motion: st.motion,
+          stride: st.stride,
+          reach: st.reach,
+          typing: st.typing,
+          time: nowSec
+        });
+
+        // Hit zone & Overhead Name Badge
+        const headWorldY = 1.56 + 0.14 * st.seat + Math.abs(Math.sin(st.stride)) * 0.054 * st.motion;
+        const headScreen = project3D(st.x, headWorldY, st.z);
+        const bodyScreen = project3D(st.x, 0.80, st.z);
+        sRef.current.hitZones.push({ id: key, sx: bodyScreen.sx, sy: bodyScreen.sy, r: 32 * sRef.current.zoom });
+
+        badges.push({
+          id: key,
+          sx: headScreen.sx,
+          sy: headScreen.sy,
+          label: AGENT_METAS[i].codeName,
+          isManager: false,
+          isWorking,
+          isDone
+        });
+      });
+
+      // 3) Update 3D Dossier Mesh
+      if (dossierState.mode === 'hidden') {
+        dossier3d.object.visible = false;
+      } else if (dossierState.mode === 'table') {
+        dossier3d.object.visible = true;
+        dossier3d.object.position.set(dossierState.x, dossierState.y, dossierState.z);
+        dossier3d.object.rotation.set(0, dossierState.yaw, 0);
+      } else if (dossierState.mode === 'carrier') {
+        const carrier = animMap[dossierState.charId];
+        if (carrier) {
+          dossier3d.object.visible = true;
+          const forwardDist = 0.28 + 0.20 * carrier.reach;
+          const fx = carrier.x + Math.sin(carrier.yaw) * forwardDist;
+          const fz = carrier.z + Math.cos(carrier.yaw) * forwardDist;
+          const fy = 0.48 + 0.14 * carrier.seat + 0.15 * carrier.reach + Math.abs(Math.sin(carrier.stride)) * 0.03 * carrier.motion;
+          dossier3d.object.position.set(fx, fy, fz);
+          dossier3d.object.rotation.set(0.18 * carrier.reach, carrier.yaw, 0);
+        } else {
+          dossier3d.object.visible = false;
+        }
+      }
+
+      // 4) Sync Three.js OrthographicCamera pixel-for-pixel with project3D(x, y, z)
+      const { cosY, sinY, cosP, sinP, toEye } = getCameraBasis();
+      const w = sRef.current.width;
+      const h = sRef.current.height;
+      const sc = Math.min(w, h) * 0.088 * sRef.current.zoom;
+      camera.left = -w / (2 * sc) - sRef.current.panX / sc;
+      camera.right = w / (2 * sc) - sRef.current.panX / sc;
+      camera.top = (h * 0.54 + sRef.current.panY) / sc;
+      camera.bottom = (-h * 0.46 + sRef.current.panY) / sc;
+      camera.position.set(toEye.x * 50, toEye.y * 50, toEye.z * 50);
+      camera.lookAt(0, 0, 0);
+      camera.updateProjectionMatrix();
+
+      renderer.render(scene, camera);
+      return badges;
+    };
+
+    // Render Volumetric 3D Hologram on HUD Overlay Canvas
     const renderHologram = (nowSec) => {
       if (!sRef.current.holoPower) return;
 
@@ -1936,22 +1519,22 @@ export default function IsometricOfficeCanvas({
       const sc = base.scale;
       const pulse = 0.84 + 0.16 * Math.sin(nowSec * 4.5);
 
-      ctx.save();
+      hudCtx.save();
 
       // Cyan light cone
-      const coneGrad = ctx.createLinearGradient(base.sx, base.sy, topCenter.sx, topCenter.sy - sc * 0.42);
+      const coneGrad = hudCtx.createLinearGradient(base.sx, base.sy, topCenter.sx, topCenter.sy - sc * 0.42);
       coneGrad.addColorStop(0, `rgba(71, 230, 232, ${0.44 * pulse})`);
       coneGrad.addColorStop(0.65, `rgba(71, 230, 232, ${0.16 * pulse})`);
       coneGrad.addColorStop(1, "rgba(71, 230, 232, 0.0)");
 
-      ctx.fillStyle = coneGrad;
-      ctx.beginPath();
-      ctx.moveTo(base.sx - sc * 0.68, base.sy);
-      ctx.lineTo(base.sx + sc * 0.68, base.sy);
-      ctx.lineTo(topCenter.sx + sc * 1.18, topCenter.sy - sc * 0.45);
-      ctx.lineTo(topCenter.sx - sc * 1.18, topCenter.sy - sc * 0.45);
-      ctx.closePath();
-      ctx.fill();
+      hudCtx.fillStyle = coneGrad;
+      hudCtx.beginPath();
+      hudCtx.moveTo(base.sx - sc * 0.68, base.sy);
+      hudCtx.lineTo(base.sx + sc * 0.68, base.sy);
+      hudCtx.lineTo(topCenter.sx + sc * 1.18, topCenter.sy - sc * 0.45);
+      hudCtx.lineTo(topCenter.sx - sc * 1.18, topCenter.sy - sc * 0.45);
+      hudCtx.closePath();
+      hudCtx.fill();
 
       // Floating panel
       const pw = sc * 1.62;
@@ -1959,13 +1542,13 @@ export default function IsometricOfficeCanvas({
       const px = topCenter.sx - pw * 0.5;
       const py = topCenter.sy - ph * 0.52;
 
-      ctx.fillStyle = "rgba(38, 178, 190, 0.28)";
-      ctx.strokeStyle = "#7df9ff";
-      ctx.lineWidth = 2.0;
-      ctx.beginPath();
-      ctx.roundRect(px, py, pw, ph, 10);
-      ctx.fill();
-      ctx.stroke();
+      hudCtx.fillStyle = "rgba(38, 178, 190, 0.28)";
+      hudCtx.strokeStyle = "#7df9ff";
+      hudCtx.lineWidth = 2.0;
+      hudCtx.beginPath();
+      hudCtx.roundRect(px, py, pw, ph, 10);
+      hudCtx.fill();
+      hudCtx.stroke();
 
       // Pie chart
       const pieX = px + pw * 0.24;
@@ -1978,15 +1561,15 @@ export default function IsometricOfficeCanvas({
         { ang: Math.PI * 0.65, col: "#7df9ff" },
         { ang: Math.PI * 0.50, col: "#f48fb1" }
       ].forEach(sl => {
-        ctx.beginPath();
-        ctx.moveTo(pieX, pieY);
-        ctx.arc(pieX, pieY, pieR, curAng, curAng + sl.ang);
-        ctx.closePath();
-        ctx.fillStyle = sl.col;
-        ctx.fill();
-        ctx.strokeStyle = "#164e63";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
+        hudCtx.beginPath();
+        hudCtx.moveTo(pieX, pieY);
+        hudCtx.arc(pieX, pieY, pieR, curAng, curAng + sl.ang);
+        hudCtx.closePath();
+        hudCtx.fillStyle = sl.col;
+        hudCtx.fill();
+        hudCtx.strokeStyle = "#164e63";
+        hudCtx.lineWidth = 1.2;
+        hudCtx.stroke();
         curAng += sl.ang;
       });
 
@@ -2003,13 +1586,13 @@ export default function IsometricOfficeCanvas({
         const bx = barStartX + i * barW + 2;
         const by = barBaseY - bh;
 
-        ctx.fillStyle = bCol;
-        ctx.strokeStyle = "#164e63";
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, Math.max(4, barW - 4), bh, 2);
-        ctx.fill();
-        ctx.stroke();
+        hudCtx.fillStyle = bCol;
+        hudCtx.strokeStyle = "#164e63";
+        hudCtx.lineWidth = 1.2;
+        hudCtx.beginPath();
+        hudCtx.roundRect(bx, by, Math.max(4, barW - 4), bh, 2);
+        hudCtx.fill();
+        hudCtx.stroke();
       });
 
       // Data particles
@@ -2018,57 +1601,98 @@ export default function IsometricOfficeCanvas({
         const angle = i * 1.25 + nowSec * 1.15;
         const radius = 0.24 + 0.50 * Math.sin(i * 2.1);
         const pt = project3D(Math.cos(angle) * radius, 0.96 + t * 1.48, Math.sin(angle) * radius);
-        ctx.fillStyle = i % 3 === 0 ? "#f7dc6f" : "#a5f3fc";
-        ctx.globalAlpha = (1 - t) * 0.9;
-        ctx.beginPath();
-        ctx.arc(pt.sx, pt.sy, 2.2 * sRef.current.zoom, 0, Math.PI * 2);
-        ctx.fill();
+        hudCtx.fillStyle = i % 3 === 0 ? "#f7dc6f" : "#a5f3fc";
+        hudCtx.globalAlpha = (1 - t) * 0.9;
+        hudCtx.beginPath();
+        hudCtx.arc(pt.sx, pt.sy, 2.2 * sRef.current.zoom, 0, Math.PI * 2);
+        hudCtx.fill();
       }
 
-      ctx.restore();
+      hudCtx.restore();
     };
 
-    // Render Floating Callouts
+    // Render Overhead Name Badges Above 3D Characters
+    const renderCharacterBadges = (badges, nowSec) => {
+      hudCtx.save();
+      hudCtx.font = '900 9px "Inter", monospace, sans-serif';
+      hudCtx.textAlign = "center";
+      hudCtx.textBaseline = "middle";
+
+      for (const b of badges) {
+        const badgeY = b.sy - 8;
+        const tw = hudCtx.measureText(b.label).width;
+        const bw = tw + 12;
+        const bh = 16;
+
+        hudCtx.fillStyle = b.isManager ? "#1e293b" : b.isWorking ? "#0891b2" : b.isDone ? "#059669" : "rgba(255, 255, 255, 0.92)";
+        hudCtx.strokeStyle = b.isManager ? "#fbbf24" : INK;
+        hudCtx.lineWidth = 1.5;
+        hudCtx.beginPath();
+        hudCtx.roundRect(b.sx - bw * 0.5, badgeY - bh * 0.5, bw, bh, 4);
+        hudCtx.fill();
+        hudCtx.stroke();
+
+        hudCtx.fillStyle = b.isManager ? "#fbbf24" : (b.isWorking || b.isDone) ? "#ffffff" : INK;
+        hudCtx.fillText(b.label, b.sx, badgeY + 0.5);
+
+        if (b.isWorking) {
+          const qmY = badgeY - 15 + Math.sin(nowSec * 6) * 3;
+          hudCtx.font = '900 15px "Inter", sans-serif';
+          hudCtx.fillStyle = "#c084fc";
+          hudCtx.strokeStyle = INK;
+          hudCtx.lineWidth = 2.5;
+          hudCtx.strokeText("?", b.sx, qmY);
+          hudCtx.fillText("?", b.sx, qmY);
+          hudCtx.font = '900 9px "Inter", monospace, sans-serif';
+        }
+      }
+
+      hudCtx.restore();
+    };
+
+    // Render Floating Room Callouts on HUD Overlay Canvas
     const renderCallouts = () => {
       if (!sRef.current.showLabels) return;
 
-      ctx.save();
-      ctx.font = '800 10px "Inter", system-ui, sans-serif';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
+      hudCtx.save();
+      hudCtx.font = '800 10px "Inter", system-ui, sans-serif';
+      hudCtx.textAlign = "center";
+      hudCtx.textBaseline = "middle";
 
       for (const anchor of sRef.current.calloutAnchors) {
         const isSel = sRef.current.selectedId === anchor.id;
         const text = anchor.label;
         const padX = 8;
-        const w = ctx.measureText(text).width + padX * 2;
+        const w = hudCtx.measureText(text).width + padX * 2;
         const h = 19;
         const x = anchor.sx - w * 0.5;
         const y = anchor.sy - 26;
 
-        ctx.strokeStyle = isSel ? "#47e6e8" : INK;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(anchor.sx, y + h);
-        ctx.lineTo(anchor.sx, anchor.sy - 8);
-        ctx.stroke();
+        hudCtx.strokeStyle = isSel ? "#47e6e8" : INK;
+        hudCtx.lineWidth = 1.6;
+        hudCtx.beginPath();
+        hudCtx.moveTo(anchor.sx, y + h);
+        hudCtx.lineTo(anchor.sx, anchor.sy - 8);
+        hudCtx.stroke();
 
-        ctx.fillStyle = isSel ? "#a95b4a" : "rgba(250, 245, 232, 0.94)";
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.roundRect(x, y, w, h, 6);
-        ctx.fill();
-        ctx.stroke();
+        hudCtx.fillStyle = isSel ? "#a95b4a" : "rgba(250, 245, 232, 0.94)";
+        hudCtx.strokeStyle = INK;
+        hudCtx.lineWidth = 1.6;
+        hudCtx.beginPath();
+        hudCtx.roundRect(x, y, w, h, 6);
+        hudCtx.fill();
+        hudCtx.stroke();
 
-        ctx.fillStyle = isSel ? "#faf5e8" : INK;
-        ctx.fillText(text, anchor.sx, y + h * 0.5 + 0.5);
+        hudCtx.fillStyle = isSel ? "#faf5e8" : INK;
+        hudCtx.fillText(text, anchor.sx, y + h * 0.5 + 0.5);
       }
 
-      ctx.restore();
+      hudCtx.restore();
     };
 
     const render = (ts) => {
+      const dt = Math.min(0.05, Math.max(0.001, (ts - lastFrameMs) / 1000));
+      lastFrameMs = ts;
       const nowSec = ts * 0.001;
 
       if (sRef.current.autoOrbit && !sRef.current.dragging) {
@@ -2083,21 +1707,38 @@ export default function IsometricOfficeCanvas({
 
       const yawDeg = Math.round(((sRef.current.yaw * 180) / Math.PI) % 360);
       const pitchDeg = Math.round((sRef.current.pitch * 180) / Math.PI);
-      setAngleReadout(`Yaw ${yawDeg < 0 ? yawDeg + 360 : yawDeg}° • Pitch ${pitchDeg}°`);
+      const angleStr = `Yaw ${yawDeg < 0 ? yawDeg + 360 : yawDeg}° • Pitch ${pitchDeg}°`;
+      if (angleStr !== lastAngleStr) {
+        lastAngleStr = angleStr;
+        setAngleReadout(angleStr);
+      }
 
       ctx.clearRect(0, 0, sRef.current.width, sRef.current.height);
+      hudCtx.clearRect(0, 0, sRef.current.width, sRef.current.height);
 
       renderArchitecture(nowSec);
       renderInterior(nowSec);
+      const badges = updateCharactersAndThree(nowSec, dt);
       renderHologram(nowSec);
+      renderCharacterBadges(badges, nowSec);
       renderCallouts();
 
       animRef.current = requestAnimationFrame(render);
     };
 
+    sRef.current.renderer = renderer;
     animRef.current = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animRef.current);
-  }, [phase, activeIdx, agents]);
+
+    return () => {
+      cancelAnimationFrame(animRef.current);
+      sRef.current.renderer = null;
+      Object.values(charModels).forEach((m) => m.dispose());
+      dossier3d.dispose();
+      occluderGeos.forEach((g) => g.dispose());
+      occluderMat.dispose();
+      renderer.dispose();
+    };
+  }, []);
 
   // Pointer & Wheel Interaction
   const handlePointerDown = (e) => {
@@ -2163,6 +1804,18 @@ export default function IsometricOfficeCanvas({
       canvasRef.current.height = Math.floor(h * dpr);
       const ctx = canvasRef.current.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      if (hudCanvasRef.current) {
+        hudCanvasRef.current.width = Math.floor(w * dpr);
+        hudCanvasRef.current.height = Math.floor(h * dpr);
+        const hCtx = hudCanvasRef.current.getContext('2d');
+        hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      if (sRef.current.renderer) {
+        sRef.current.renderer.setPixelRatio(dpr);
+        sRef.current.renderer.setSize(w, h, false);
+      }
     };
 
     handleResize();
@@ -2191,7 +1844,7 @@ export default function IsometricOfficeCanvas({
               </span>
             </h3>
             <p className="m-0 text-[11px] font-semibold text-[var(--muted)]">
-              Pure-Math Orthographic 3D Projection • Face-Normal Culling • Drag to Orbit • Scroll to Zoom
+              Three.js 3D Crew &amp; Articulated Motion • Orthographic Depth Sync • Drag to Orbit • Scroll to Zoom
             </p>
           </div>
         </div>
@@ -2242,7 +1895,7 @@ export default function IsometricOfficeCanvas({
         </div>
       </div>
 
-      {/* Main 3D Canvas Stage with Side Inspector Drawer */}
+      {/* Main 3D Canvas Stage with Three.js Character Layer & HUD Overlay */}
       <div ref={containerRef} className="relative w-full h-[580px] bg-[#4F5358] overflow-hidden select-none">
         <canvas
           ref={canvasRef}
@@ -2251,6 +1904,14 @@ export default function IsometricOfficeCanvas({
           onPointerUp={handlePointerUp}
           onWheel={handleWheel}
           className="w-full h-full block cursor-grab active:cursor-grabbing touch-none"
+        />
+        <canvas
+          ref={threeCanvasRef}
+          className="absolute inset-0 w-full h-full block pointer-events-none z-[5]"
+        />
+        <canvas
+          ref={hudCanvasRef}
+          className="absolute inset-0 w-full h-full block pointer-events-none z-[10]"
         />
 
         {/* Bottom Toggles Strip */}

@@ -1,16 +1,22 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Column, String, Integer, Float, Text, Boolean, DateTime, JSON, ForeignKey
 from sqlalchemy.orm import relationship
 from backend.app.database import Base
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 class InvestigationDB(Base):
     __tablename__ = "investigations"
 
     id = Column(String(64), primary_key=True, index=True)
+    owner_id = Column(String(64), nullable=True, index=True)
     target_url = Column(Text, nullable=False, index=True)
     domain = Column(String(255), nullable=False, index=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=_utc_now, nullable=False)
     overall_verdict = Column(String(32), nullable=False)
     risk_score = Column(Integer, nullable=False)
     risk_tier = Column(String(32), nullable=False)
@@ -26,10 +32,11 @@ class AnalystFeedbackDB(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     investigation_id = Column(String(64), ForeignKey("investigations.id"), nullable=False, index=True)
+    owner_id = Column(String(64), nullable=True, index=True)
     actual_verdict = Column(String(32), nullable=False)
     analyst_notes = Column(Text, nullable=True)
     is_false_positive = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=_utc_now, nullable=False)
 
     investigation = relationship("InvestigationDB", back_populates="feedbacks")
 
@@ -46,4 +53,4 @@ class IndiaCtiDatasetDB(Base):
     split = Column(String(16), default="train", nullable=False) # train / test
     description = Column(Text, nullable=True)
     features = Column(JSON, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=_utc_now, nullable=False)

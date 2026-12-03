@@ -15,12 +15,13 @@ cd "$ROOT_DIR"
 if [ ! -d "venv" ]; then
     echo "[!] Creating Python virtual environment..."
     python3.12 -m venv venv || python3 -m venv venv
-    ./venv/bin/pip install -r backend/requirements.txt
+    ./venv/bin/pip install -r backend/requirements.lock
 fi
 
-# 2. Check Database init
-echo "[*] Initializing database and pre-seeding India-CTI dataset..."
-./venv/bin/python -c "from backend.app.database import init_db; init_db()"
+# 2. Apply explicit database migrations and seed baseline dataset
+echo "[*] Applying database migrations and seeding dataset if needed..."
+./venv/bin/python -m backend.app.migrations
+./venv/bin/python -c "from backend.app.database import seed_dataset_if_needed; seed_dataset_if_needed()"
 
 # 3. Start Backend in Background
 echo "[*] Starting FastAPI Backend on http://localhost:8000 ..."

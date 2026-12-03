@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { Network, Database, Layers, ArrowUpRight, ShieldCheck, AlertOctagon, Sparkles, Filter, Info, X } from 'lucide-react';
+import { Network, ArrowUpRight, Sparkles, Filter, Info } from 'lucide-react';
+import { ProvenanceBadge } from '../utils/provenance';
 
 export default function MemoryGraphViewer({
   threatGraph = null,
   targetUrl = '',
-  domain = ''
+  domain = '',
+  demoMode = false
 }) {
-  const activeDomain = domain || (targetUrl ? targetUrl.replace(/^https?:\/\//i, '').split('/')[0] : 'secure-login.update-paypal.com');
+  const activeDomain = domain || (targetUrl ? targetUrl.replace(/^https?:\/\//i, '').split('/')[0] : 'No target specified');
+  const hasRealGraph = Boolean(threatGraph && Array.isArray(threatGraph.nodes) && threatGraph.nodes.length > 0);
 
   const detectedBrand = activeDomain.includes('paypal')
     ? 'PayPal Inc'
@@ -20,60 +23,48 @@ export default function MemoryGraphViewer({
 
   const isOfficial = /google\.com|github\.com|wikipedia\.org|onlinesbi\.sbi|microsoft\.com|gov\.in/i.test(activeDomain);
 
-  // Dynamic graph: prioritize backend threatGraph; otherwise derive directly from investigated target
-  const effectiveGraph = (threatGraph && threatGraph.nodes && threatGraph.nodes.length > 0)
+  // Only show backend graph; synthesize demo graph exclusively when demoMode=true
+  const effectiveGraph = hasRealGraph
     ? threatGraph
-    : isOfficial
-      ? {
-        nodes: [
-          { id: '1', label: activeDomain, type: 'Domain', properties: { risk: 'LOW', verified: 'TRUE', authority: 'Official Enterprise' } },
-          { id: '2', label: 'Anycast Tier-1 CDN Edge', type: 'IP', properties: { routing: 'Global Anycast', status: 'Active 80/443' } },
-          { id: '3', label: 'Authorized Corporate Registrar', type: 'Registrar', properties: { verification: 'EV/OV TLS 1.3' } },
-          { id: '4', label: 'Verified Enterprise Infrastructure', type: 'Campaign', properties: { category: 'Benign Corporate Production' } }
-        ],
-        edges: [
-          { source: '1', target: '2', relationship: 'ROUTES_THROUGH' },
-          { source: '1', target: '3', relationship: 'REGISTERED_WITH' },
-          { source: '1', target: '4', relationship: 'OPERATED_BY' }
-        ],
-        campaign_similarity_score: 0.02,
-        matched_campaigns: []
-      }
-      : detectedBrand
+    : demoMode
+      ? (isOfficial
         ? {
           nodes: [
-            { id: '1', label: activeDomain, type: 'Domain', properties: { risk: 'CRITICAL', target: detectedBrand, status: 'Active Impersonation Lure' } },
-            { id: '2', label: `Target Host IP (${activeDomain})`, type: 'IP', properties: { protocol: 'HTTP/HTTPS', ports: '80, 443' } },
-            { id: '3', label: 'Anonymous Privacy Guard', type: 'Registrar', properties: { privacy: 'ENABLED', whois: 'Hidden' } },
-            { id: '4', label: `${detectedBrand} Credential Harvest Mesh`, type: 'Campaign', properties: { signature: 'Deceptive Login Form', first_seen: 'Recent' } },
-            { id: '5', label: `${detectedBrand} Official Brand Asset`, type: 'Brand', properties: { impersonated: 'TRUE', sector: 'Financial / Commercial' } },
-            { id: '6', label: 'Financial Phishing Cluster', type: 'ThreatActor', properties: { objective: 'Account Takeover / Theft' } }
+            { id: '1', label: activeDomain, type: 'Domain', properties: { risk: 'LOW', authority: 'Simulated Demo Enterprise' } },
+            { id: '2', label: 'Anycast Edge (Demo)', type: 'IP', properties: { mode: 'Simulated Demo' } },
+            { id: '3', label: 'Verified Enterprise Infrastructure (Demo)', type: 'Campaign', properties: { category: 'Benign Demo' } }
           ],
           edges: [
-            { source: '1', target: '2', relationship: 'RESOLVES_TO' },
-            { source: '1', target: '3', relationship: 'REGISTERED_WITH' },
-            { source: '1', target: '5', relationship: 'IMPERSONATES' },
-            { source: '1', target: '4', relationship: 'PART_OF_CAMPAIGN' },
-            { source: '4', target: '6', relationship: 'ATTRIBUTED_TO' }
+            { source: '1', target: '2', relationship: 'ROUTES_THROUGH' },
+            { source: '1', target: '3', relationship: 'OPERATED_BY' }
           ],
-          campaign_similarity_score: 0.94,
-          matched_campaigns: [`${detectedBrand} Credential Harvest Mesh`]
+          campaign_similarity_score: 0.02,
+          matched_campaigns: [],
+          provenance: 'Simulated'
         }
         : {
           nodes: [
-            { id: '1', label: activeDomain, type: 'Domain', properties: { risk: 'HIGH', status: 'Unresolvable / NXDOMAIN Ghost' } },
-            { id: '2', label: 'DNS A/AAAA: None (NXDOMAIN)', type: 'Infrastructure', properties: { status: 'UNRESOLVED', ping: 'FAIL' } },
-            { id: '3', label: 'WHOIS: No Active Delegation', type: 'Registrar', properties: { status: 'INACTIVE', records: '0' } },
-            { id: '4', label: 'Orphan Lure / Typo Host', type: 'ThreatActor', properties: { attribution: 'Uncorrelated Disposable Bait' } }
+            { id: '1', label: activeDomain, type: 'Domain', properties: { risk: 'HIGH', target: detectedBrand || 'Generic', mode: 'Simulated Demo' } },
+            { id: '2', label: `${detectedBrand || 'Demo'} Phishing Mesh (Demo)`, type: 'Campaign', properties: { mode: 'Simulated Demo' } },
+            { id: '3', label: 'Simulated Threat Actor Cluster', type: 'ThreatActor', properties: { mode: 'Simulated Demo' } }
           ],
           edges: [
-            { source: '1', target: '2', relationship: 'FAILED_RESOLUTION' },
-            { source: '1', target: '3', relationship: 'LACKS_REGISTRATION' },
-            { source: '1', target: '4', relationship: 'POTENTIAL_SINKHOLE' }
+            { source: '1', target: '2', relationship: 'PART_OF_CAMPAIGN' },
+            { source: '2', target: '3', relationship: 'ATTRIBUTED_TO' }
           ],
-          campaign_similarity_score: 0.0,
-          matched_campaigns: []
-        };
+          campaign_similarity_score: detectedBrand ? 0.92 : 0.0,
+          matched_campaigns: detectedBrand ? [`${detectedBrand} Phishing Mesh (Demo)`] : [],
+          provenance: 'Simulated'
+        })
+      : {
+        nodes: [],
+        edges: [],
+        matched_campaigns: [],
+        campaign_similarity_score: 0.0,
+        provenance: 'Unavailable'
+      };
+
+  const graphProvenance = effectiveGraph.provenance || (hasRealGraph ? 'Unavailable' : (demoMode ? 'Simulated' : 'Unavailable'));
 
   const [selectedNode, setSelectedNode] = useState(effectiveGraph.nodes[0] || null);
   const [filterType, setFilterType] = useState('ALL');
@@ -104,7 +95,7 @@ export default function MemoryGraphViewer({
     return n.type === filterType;
   });
 
-  const overlap = Math.round((effectiveGraph.campaign_similarity_score || 0.85) * 100);
+  const overlap = Math.round((effectiveGraph.campaign_similarity_score || 0) * 100);
 
   return (
     <div className="panel-card p-4 sm:p-6 space-y-6">
@@ -123,19 +114,38 @@ export default function MemoryGraphViewer({
                 <Sparkles className="w-3 h-3" />
                 MEMORY AGENT KNOWLEDGE GRAPH
               </span>
+              <ProvenanceBadge provenance={graphProvenance} />
             </div>
             <p className="text-xs font-semibold text-[var(--muted)] mt-1 mb-0">
-              Correlates isolated indicators into multi-hop threat actor infrastructure and historical phishing campaign meshes.
+              Correlates isolated indicators into threat campaign meshes when Neo4j graph storage is active.
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <span className="status-pill text-xs font-extrabold">
-            Campaign Overlap: <strong className="text-[var(--brick)] ml-1">{overlap}%</strong>
+            Campaign Overlap:{' '}
+            <strong className="text-[var(--brick)] ml-1">
+              {graphProvenance === 'Unavailable' ? 'Unavailable' : `${overlap}%`}
+            </strong>
           </span>
         </div>
       </div>
+
+      {effectiveGraph.nodes.length === 0 ? (
+        <div className="kpi-card p-6 text-center bg-[var(--cream-light)] space-y-2">
+          <div className="flex justify-center">
+            <ProvenanceBadge provenance="Unavailable" />
+          </div>
+          <div className="text-sm font-black text-ink">
+            Episodic Threat Graph Unavailable
+          </div>
+          <p className="text-xs font-medium text-[var(--muted)] m-0">
+            Historical Neo4j campaign graph correlation is not available for this investigation. Enable Demo Mode to inspect synthetic graph fixtures.
+          </p>
+        </div>
+      ) : (
+      <>
 
       {/* Filter Tabs */}
       <div className="flex items-center gap-2 flex-wrap pb-2">
@@ -282,11 +292,13 @@ export default function MemoryGraphViewer({
           </div>
 
           <div className="mt-4 pt-3 border-t-2 border-ink flex items-center justify-between text-[10px] font-bold text-[var(--muted)]">
-            <span>Episodic Memory Cache</span>
-            <span className="text-[var(--green)] font-extrabold">● Synced</span>
+            <span>Episodic Memory Provenance</span>
+            <ProvenanceBadge provenance={graphProvenance} />
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

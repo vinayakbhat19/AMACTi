@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import DebateViewer from './DebateViewer';
 import MemoryGraphViewer from './MemoryGraphViewer';
 import VisualPreview from './VisualPreview';
+import { ProvenanceBadge } from '../utils/provenance';
 import { Scale, Network, Eye, BarChart3 } from 'lucide-react';
 
 const IOC_COLORS = {
@@ -41,15 +42,23 @@ export default function ThreatReportView({
   onReturnToOffice,
   onAnalyzeNew,
   onExportStix,
-  investigationData = null
+  investigationData = null,
+  demoMode = false,
+  backendStatus = 'idle',
+  persistenceError = null
 }) {
   const [reportSubTab, setReportSubTab] = useState('overview'); // 'overview' | 'debate' | 'memory' | 'visual'
 
+  const effectiveDemoMode = Boolean(investigationData?.demo_mode || demoMode);
   const effectiveScore = typeof investigationData?.risk_score === 'number' ? investigationData.risk_score : threatScore;
-  const rawVerdict = (investigationData?.overall_verdict || verdict || 'safe').toLowerCase();
+  const rawVerdict = (investigationData?.overall_verdict || verdict || 'insufficient_evidence').toLowerCase();
   const isMalicious = rawVerdict === 'malicious';
   const isSuspicious = rawVerdict === 'suspicious';
-  const isClean = !isMalicious && !isSuspicious;
+  const isInsufficient = rawVerdict === 'insufficient_evidence' || rawVerdict === 'insufficient';
+  const eq = investigationData?.evidence_quality || investigationData?.decision_matrix?.evidence_quality || null;
+  const sitePresence = eq?.site_presence || investigationData?.decision_matrix?.site_presence || null;
+  const isDomainNotPresent = sitePresence === 'DOMAIN_NOT_PRESENT' || (isInsufficient && investigationData?.decision_matrix?.dns_resolvable === false);
+  const isPlaceholderSite = sitePresence === 'PLACEHOLDER_COMING_SOON';
 
   const verdictBadge = isMalicious ? (
     <span className="verdict-badge verdict-malicious">⛔ CONFIRMED MALICIOUS</span>
@@ -59,6 +68,14 @@ export default function ThreatReportView({
         ? '⚠️ SUSPICIOUS / GHOST DOMAIN (NXDOMAIN)'
         : '⚠️ SUSPICIOUS / HIGH-RISK'}
     </span>
+  ) : isInsufficient ? (
+    <span className="verdict-badge bg-[var(--muted)] text-[var(--cream)] border-2 border-ink">
+      {isDomainNotPresent ? '🚫 URL / DOMAIN NOT PRESENT (NXDOMAIN)' : '❓ INSUFFICIENT EVIDENCE'}
+    </span>
+  ) : isPlaceholderSite ? (
+    <span className="verdict-badge bg-[var(--amber)] text-ink border-2 border-ink">
+      🚧 PLACEHOLDER / COMING SOON (NOT LIVE)
+    </span>
   ) : (
     <span className="verdict-badge verdict-safe">✅ CLEAN / VERIFIED SAFE</span>
   );
@@ -67,13 +84,30 @@ export default function ThreatReportView({
 
   return (
     <section className="dashboard-section space-y-6">
+      {persistenceError && (
+        <div className="p-3.5 rounded-xl border-2 border-[var(--red)] bg-[#FFEBE8] text-xs font-bold text-ink">
+          <strong className="text-[var(--red)] uppercase mr-1.5">Report Save Failed:</strong>
+          <span>{persistenceError} The computed verdict below was not persisted to investigation history.</span>
+        </div>
+      )}
+
       {/* Top Banner */}
       <div className="panel-card p-4 sm:p-6 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex items-center gap-2 mb-1 flex-wrap">
             <span className="text-[11px] font-black uppercase tracking-wider text-[var(--muted)]">
               AMACTI Manager Automated Threat Intelligence Report
             </span>
+            {effectiveDemoMode ? (
+              <ProvenanceBadge provenance="Simulated" />
+            ) : investigationData ? (
+              <ProvenanceBadge provenance="Observed" />
+            ) : null}
+            {effectiveDemoMode && (
+              <span className="text-[10px] font-black px-2 py-0.5 rounded bg-[var(--amber)] text-ink border border-ink">
+                DEMO MODE (SYNTHETIC EXAMPLES ALLOWED)
+              </span>
+            )}
           </div>
           <h2 className="m-0 text-2xl font-black text-ink tracking-tight">
             URL Threat Analysis Report
@@ -153,7 +187,7 @@ export default function ThreatReportView({
           className={`btn ${reportSubTab === 'visual' ? 'btn-tab-active' : 'btn-tab-inactive'} text-xs`}
         >
           <Eye className="w-3.5 h-3.5" />
-          <span>4. Live Webpage Screen & Stolen Form Inspector</span>
+          <span>4. Visual Capture &amp; DOM Evidence Inspector</span>
         </button>
       </div>
 
@@ -173,12 +207,12 @@ export default function ThreatReportView({
             </div>
 
             <div className="kpi-card">
-              <div className="text-xs font-bold text-[var(--muted)]">Agents Completed</div>
+              <div className="text-xs font-bold text-[var(--muted)]">Simulated UI Relay</div>
               <div className="text-2xl font-black text-[var(--teal)] mt-1">
                 {completedCount} / {totalAgents}
               </div>
               <div className="text-[11px] font-bold text-[var(--muted)] mt-1">
-                Sequential multi-agent relay
+                Live API Status: {investigationData ? 'COMPLETE' : backendStatus.toUpperCase()}
               </div>
             </div>
 
@@ -193,15 +227,15 @@ export default function ThreatReportView({
             </div>
 
             <div className="kpi-card">
-              <div className="text-xs font-bold text-[var(--muted)]">Hologram Status</div>
+              <div className="text-xs font-bold text-[var(--muted)]">Evidence Coverage</div>
               <div
-                style={{ color: isMalicious ? 'var(--red)' : isSuspicious ? 'var(--amber)' : 'var(--teal)' }}
-                className="text-lg font-black mt-2"
+                style={{ color: isInsufficient ? 'var(--brick)' : isMalicious ? 'var(--red)' : isSuspicious ? 'var(--amber)' : 'var(--teal)' }}
+                className="text-xl font-black mt-1"
               >
-                {hologramStatus}
+                {eq ? `${eq.available_count}/${eq.total_signals} (${Math.round((eq.coverage_ratio || 0) * 100)}%)` : hologramStatus}
               </div>
               <div className="text-[11px] font-bold text-[var(--muted)] mt-1">
-                Central table 3D projection
+                {eq?.sufficiency ? `Sufficiency: ${eq.sufficiency}` : 'Observed sensor coverage'}
               </div>
             </div>
           </div>
@@ -231,14 +265,17 @@ export default function ThreatReportView({
 
                   return (
                     <div key={agent.id}>
-                      <div className="flex justify-between text-xs font-black mb-1">
-                        <span>
-                          {agent.name} — <span className="text-[var(--muted)] font-bold">{agent.role}</span>
+                      <div className="flex justify-between text-xs font-black mb-1 gap-2">
+                        <span className="flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {agent.name} — <span className="text-[var(--muted)] font-bold">{agent.role}</span>
+                          </span>
                           {breakdownItem && (
-                            <span className="ml-1.5 text-[10px] text-[var(--teal)] font-mono font-bold">
+                            <span className="text-[10px] text-[var(--teal)] font-mono font-bold">
                               ({breakdownItem.weight_pct}% weight)
                             </span>
                           )}
+                          <ProvenanceBadge provenance={breakdownItem?.provenance || (effectiveDemoMode ? 'Simulated' : 'Unavailable')} />
                         </span>
                         <span style={{ color: textColor }}>
                           {isDone ? `${pct} / 100` : 'Pending'}
@@ -277,6 +314,16 @@ export default function ThreatReportView({
                 <p className="m-0 text-xs sm:text-sm font-medium leading-relaxed text-ink bg-[var(--cream)] p-3 rounded-lg border border-ink/20">
                   {investigationData?.summary || summaryText || 'Analysis pending — submit a URL to generate the threat intelligence report.'}
                 </p>
+                {isDomainNotPresent && (
+                  <div className="mt-2.5 p-2.5 rounded-lg border-2 border-ink bg-[#F0EFEA] text-[11px] font-bold text-ink">
+                    🚫 <span className="uppercase">Site Not Present:</span> Host does not resolve in public DNS (`NXDOMAIN`) — no active website exists at this address.
+                  </div>
+                )}
+                {!isDomainNotPresent && isPlaceholderSite && (
+                  <div className="mt-2.5 p-2.5 rounded-lg border-2 border-ink bg-[#FFF8E6] text-[11px] font-bold text-ink">
+                    🚧 <span className="uppercase">Inactive Placeholder Page:</span> Domain resolves, but currently serves a &ldquo;Coming Soon / Under Construction&rdquo; notice with no live website application.
+                  </div>
+                )}
               </div>
 
               <div className="mt-4 pt-3 border-t border-ink/20">
@@ -320,7 +367,7 @@ export default function ThreatReportView({
                     </h3>
                   </div>
                   <p className="text-xs font-semibold text-[var(--muted)] mt-1 mb-0">
-                    Chief Arbiter dynamically balances sensor weightings based on empirical evidence severity and aggregates the final score.
+                    Rule-based Decision Agent aggregates weighted scores across available sensors and requires minimum signal coverage before clearing or convicting targets.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -330,29 +377,59 @@ export default function ThreatReportView({
                 </div>
               </div>
 
-              {/* Rationale Banner */}
-              <div className="p-3 rounded-xl bg-[var(--cream)] border border-ink/30 space-y-1.5">
-                <div className="text-[10px] font-black uppercase text-[var(--teal)] tracking-wider">
-                  Chief Arbiter Consensus Rationale
-                </div>
-                <p className="text-xs sm:text-sm font-bold text-ink leading-relaxed m-0">
-                  {investigationData.decision_matrix.arbiter_rationale}
-                </p>
-                <div className="text-[11px] font-mono text-[var(--muted)] font-extrabold pt-1">
-                  {investigationData.decision_matrix.formula}
-                </div>
-              </div>
+              {/* Rationale Banner & Computable Score Summary */}
+              {(() => {
+                const exp = investigationData.score_explanation || investigationData.decision_matrix?.score_explanation || null;
+                return (
+                  <div className="p-3 rounded-xl bg-[var(--cream)] border border-ink/30 space-y-2">
+                    <div className="text-[10px] font-black uppercase text-[var(--teal)] tracking-wider">
+                      Chief Arbiter Consensus Rationale
+                    </div>
+                    <p className="text-xs sm:text-sm font-bold text-ink leading-relaxed m-0">
+                      {investigationData.decision_matrix.arbiter_rationale}
+                    </p>
+                    <div className="text-[11px] font-mono text-[var(--muted)] font-extrabold pt-0.5">
+                      {investigationData.decision_matrix.formula}
+                    </div>
+                    {exp && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-ink/15 text-[10px] font-mono">
+                        <div className="bg-[var(--cream-light)] p-1.5 rounded border border-ink/15">
+                          <span className="text-[var(--muted)] block font-bold">BASE SCORE</span>
+                          <strong className="text-ink">{exp.base_score}</strong>
+                        </div>
+                        <div className="bg-[var(--cream-light)] p-1.5 rounded border border-ink/15">
+                          <span className="text-[var(--muted)] block font-bold">SUM / CAP ({exp.cap_range})</span>
+                          <strong className="text-ink">
+                            {exp.raw_sum_before_cap} → {exp.capped_score}{exp.cap_applied ? ' (capped)' : ''}
+                          </strong>
+                        </div>
+                        <div className="bg-[var(--cream-light)] p-1.5 rounded border border-ink/15">
+                          <span className="text-[var(--muted)] block font-bold">ROUNDING / FINAL</span>
+                          <strong className="text-ink">
+                            {exp.final_score}/100 ({exp.rounding_delta >= 0 ? `+${exp.rounding_delta}` : exp.rounding_delta})
+                          </strong>
+                        </div>
+                        <div className="bg-[var(--cream-light)] p-1.5 rounded border border-ink/15">
+                          <span className="text-[var(--muted)] block font-bold">VERDICT THRESHOLD</span>
+                          <strong className="text-ink">{exp.threshold_applied}</strong>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Weight Distribution Table */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b-2 border-ink bg-[var(--cream-dark)] text-[10px] font-black uppercase text-ink">
-                      <th className="py-2 px-3">Agent</th>
-                      <th className="py-2 px-3">Category</th>
-                      <th className="py-2 px-3 text-center">Raw Score</th>
+                      <th className="py-2 px-3">Agent / Rule ID</th>
+                      <th className="py-2 px-3">Observed / Derived Value</th>
+                      <th className="py-2 px-3 text-center">Provenance</th>
+                      <th className="py-2 px-3 text-center">Evidence IDs</th>
                       <th className="py-2 px-3 text-center">Dynamic Weight</th>
-                      <th className="py-2 px-3 text-center">Weighted Points</th>
+                      <th className="py-2 px-3 text-center">Signed Delta</th>
                       <th className="py-2 px-3">Status</th>
                       <th className="py-2 px-3">Forensic Finding Summary</th>
                     </tr>
@@ -361,32 +438,41 @@ export default function ThreatReportView({
                     {investigationData.decision_matrix.weights_breakdown?.map((b) => {
                       const isCrit = b.raw_score >= 70;
                       const isElev = b.raw_score >= 40 && b.raw_score < 70;
+                      const isUnavail = b.status === 'UNAVAILABLE' || b.status === 'TIMED_OUT' || b.status === 'FAILED' || b.provenance === 'Unavailable';
+                      const deltaText = b.signed_delta || `+${b.weighted_points}`;
+                      const evIds = Array.isArray(b.supporting_evidence_ids) && b.supporting_evidence_ids.length > 0
+                        ? b.supporting_evidence_ids.join(', ')
+                        : (b.evidence_id || '—');
                       return (
                         <tr key={b.agent_id} className="hover:bg-[var(--cream)] transition-colors">
                           <td className="py-2 px-3 font-black text-ink whitespace-nowrap">
-                            WS-{b.agent_id} {b.agent_name}
+                            <div>WS-{b.agent_id} {b.agent_name}</div>
+                            {b.rule_id && <div className="text-[9px] font-mono text-[var(--teal)]">{b.rule_id}</div>}
                           </td>
-                          <td className="py-2 px-3 text-[var(--muted)] font-bold text-[11px] whitespace-nowrap">
-                            {b.category}
+                          <td className="py-2 px-3 text-[10px] font-mono text-ink max-w-xs">
+                            {b.observed_or_derived_value || (isUnavail ? 'Unavailable' : `${b.raw_score}/100`)}
                           </td>
-                          <td className="py-2 px-3 text-center font-black">
-                            <span className={isCrit ? 'text-[var(--red)]' : isElev ? 'text-[var(--brick)]' : 'text-[var(--green)]'}>
-                              {b.raw_score} / 100
-                            </span>
+                          <td className="py-2 px-3 text-center">
+                            <ProvenanceBadge provenance={b.provenance || (effectiveDemoMode ? 'Simulated' : 'Unavailable')} />
+                          </td>
+                          <td className="py-2 px-3 text-center font-mono text-[10px] text-[var(--muted)]">
+                            {evIds}
                           </td>
                           <td className="py-2 px-3 text-center font-black text-[var(--teal)]">
                             {b.weight_pct}%
                           </td>
                           <td className="py-2 px-3 text-center font-black font-mono">
-                            +{b.weighted_points}
+                            {deltaText}
                           </td>
                           <td className="py-2 px-3">
                             <span
-                              className={`text-[9px] font-black px-2 py-0.5 rounded-full border border-ink ${isCrit
-                                ? 'bg-[var(--red)] text-[var(--cream)]'
-                                : isElev
-                                  ? 'bg-[var(--amber)] text-ink'
-                                  : 'bg-[var(--green)] text-[var(--cream)]'
+                              className={`text-[9px] font-black px-2 py-0.5 rounded-full border border-ink ${isUnavail
+                                ? 'bg-[var(--muted)] text-[var(--cream)]'
+                                : isCrit
+                                  ? 'bg-[var(--red)] text-[var(--cream)]'
+                                  : isElev
+                                    ? 'bg-[var(--amber)] text-ink'
+                                    : 'bg-[var(--green)] text-[var(--cream)]'
                                 }`}
                             >
                               {b.status}
@@ -404,85 +490,263 @@ export default function ThreatReportView({
             </div>
           )}
 
-          {/* LLM Tool-Calling Verification Trace Banner */}
+          {/* Contradictory Signals & Agent Role Attribution */}
+          {(() => {
+            const contradictions = investigationData?.contradictions || investigationData?.decision_matrix?.contradictions || eq?.contradictions || [];
+            const attribution = investigationData?.agent_attribution || investigationData?.decision_matrix?.agent_attribution || null;
+            if (!investigationData && contradictions.length === 0 && !attribution) return null;
+
+            return (
+              <div className="kpi-card p-4 space-y-4 bg-[var(--cream-light)]">
+                <div className="flex items-center justify-between pb-2 border-b border-ink/20 flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[var(--brick)]" />
+                    <h3 className="m-0 text-xs sm:text-sm font-black text-ink uppercase tracking-wider">
+                      Contradictory Signals &amp; Agent Role Attribution
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-mono font-bold text-[var(--muted)]">
+                    {contradictions.length} conflict(s) detected
+                  </span>
+                </div>
+
+                {/* Contradictions */}
+                <div className="space-y-2">
+                  <div className="text-[10px] font-black uppercase text-[var(--brick)] tracking-wider">
+                    Contradictory Signals
+                  </div>
+                  {contradictions.length === 0 ? (
+                    <div className="text-xs font-medium text-[var(--muted)] bg-[var(--cream)] px-3 py-2 rounded border border-ink/15">
+                      No direct signal contradictions detected across active sensors.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {contradictions.map((c) => (
+                        <div key={c.contradiction_id} className="p-2.5 rounded-lg bg-[var(--cream)] border border-ink/20 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-mono text-[10px] font-black text-[var(--brick)]">{c.contradiction_id}</span>
+                            {c.clean_vs_flagged && (
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-[var(--amber)] text-ink border border-ink">
+                                CONFLICT GATES VERDICT
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-bold text-ink">{c.summary}</div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[10px] font-mono">
+                            <div className="bg-[var(--cream-light)] p-1.5 rounded border border-ink/10">
+                              <strong>{c.signal_a?.agent_id}</strong> ({c.signal_a?.evidence_id}): {c.signal_a?.detail}
+                            </div>
+                            <div className="bg-[var(--cream-light)] p-1.5 rounded border border-ink/10">
+                              <strong>{c.signal_b?.agent_id}</strong> ({c.signal_b?.evidence_id}): {c.signal_b?.detail}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Agent Role Attribution: Affected Score / Context Only / Had No Effect */}
+                {attribution && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                    <div className="bg-[var(--cream)] p-3 rounded-xl border border-ink/20 space-y-1.5">
+                      <div className="text-[10px] font-black uppercase text-[var(--teal)]">
+                        Affected Score ({attribution.affected_score?.length || 0})
+                      </div>
+                      {(attribution.affected_score || []).length === 0 ? (
+                        <div className="text-[11px] text-[var(--muted)]">None</div>
+                      ) : (
+                        <ul className="m-0 pl-4 space-y-1 text-[11px] text-ink">
+                          {attribution.affected_score.map((item, idx) => (
+                            <li key={idx}>
+                              <strong>{item.display_name}</strong> ({item.signed_delta}, {item.weight_pct}%)
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="bg-[var(--cream)] p-3 rounded-xl border border-ink/20 space-y-1.5">
+                      <div className="text-[10px] font-black uppercase text-[var(--navy)]">
+                        Supplied Context Only ({attribution.context_only?.length || 0})
+                      </div>
+                      {(attribution.context_only || []).length === 0 ? (
+                        <div className="text-[11px] text-[var(--muted)]">None</div>
+                      ) : (
+                        <ul className="m-0 pl-4 space-y-1 text-[11px] text-ink">
+                          {attribution.context_only.map((item, idx) => (
+                            <li key={idx}>
+                              <strong>{item.display_name}</strong>: {item.reason}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="bg-[var(--cream)] p-3 rounded-xl border border-ink/20 space-y-1.5">
+                      <div className="text-[10px] font-black uppercase text-[var(--muted)]">
+                        Had No Effect ({attribution.no_effect?.length || 0})
+                      </div>
+                      {(attribution.no_effect || []).length === 0 ? (
+                        <div className="text-[11px] text-[var(--muted)]">None</div>
+                      ) : (
+                        <ul className="m-0 pl-4 space-y-1 text-[11px] text-ink">
+                          {attribution.no_effect.map((item, idx) => (
+                            <li key={idx}>
+                              <strong>{item.display_name}</strong>: {item.reason}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Model Gateway Advisory Synthesis & Fallback Status (Phase 4) */}
+          {(() => {
+            const gw = investigationData?.gateway_summary;
+            if (!gw) return null;
+            const statusUpper = String(gw.status || 'unavailable').toUpperCase();
+            const isDegraded = gw.status === 'degraded';
+            const isUnavailable = gw.status === 'unavailable';
+            const statusStyle = isUnavailable
+              ? 'bg-[var(--crimson)] text-white border-ink'
+              : isDegraded
+                ? 'bg-[var(--amber)] text-ink border-ink'
+                : 'bg-[var(--teal)] text-white border-ink';
+            const outputsList = Array.isArray(gw.outputs_provided) ? gw.outputs_provided : [];
+            return (
+              <div className="kpi-card p-4 space-y-2.5 bg-[var(--cream-light)]">
+                <div className="flex items-center justify-between pb-2 border-b border-ink/20 flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2.5 h-2.5 rounded-full ${isUnavailable ? 'bg-[var(--crimson)]' : isDegraded ? 'bg-[var(--amber)]' : 'bg-[var(--teal)]'}`} />
+                    <h3 className="m-0 text-xs font-black text-ink uppercase tracking-wider">
+                      Model Gateway Synthesis Status
+                    </h3>
+                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded border ${statusStyle}`}>
+                      {statusUpper}
+                    </span>
+                    <ProvenanceBadge provenance={gw.provenance || 'Unavailable'} />
+                  </div>
+                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30 text-ink">
+                    {gw.affects_verdict ? 'Affects Verdict' : 'Advisory Only (Does Not Alter Verdict)'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] font-mono">
+                  <div className="bg-[var(--cream)] p-2.5 rounded-lg border border-ink/20">
+                    <span className="text-[10px] uppercase font-bold text-[var(--muted)] block">Provider Routing</span>
+                    <span className="font-black text-ink">
+                      {gw.selected_provider || 'gemini'} &rarr; {gw.actual_provider || 'none'}
+                    </span>
+                    <span className="text-[10px] text-[var(--muted)] block">
+                      {gw.model_used || 'Unavailable'}
+                      {gw.latency_ms !== null && gw.latency_ms !== undefined ? ` (${Math.round(gw.latency_ms)}ms)` : ''}
+                    </span>
+                  </div>
+                  <div className="bg-[var(--cream)] p-2.5 rounded-lg border border-ink/20">
+                    <span className="text-[10px] uppercase font-bold text-[var(--muted)] block">Fallback Outcome</span>
+                    <span className="font-bold text-ink">{gw.fallback_outcome || 'no_provider_succeeded'}</span>
+                    {gw.advisory_verdict && (
+                      <span className="text-[10px] text-[var(--muted)] block">
+                        Advisory: {gw.advisory_verdict}{gw.advisory_risk_score !== null && gw.advisory_risk_score !== undefined ? ` (${gw.advisory_risk_score}/100)` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="bg-[var(--cream)] p-2.5 rounded-lg border border-ink/20">
+                    <span className="text-[10px] uppercase font-bold text-[var(--muted)] block">Outputs Provided</span>
+                    <span className="font-bold text-ink">
+                      {outputsList.length > 0 ? outputsList.join(', ') : 'None (rule-based scorer only)'}
+                    </span>
+                  </div>
+                </div>
+
+                {gw.failure_reason && (
+                  <div className="text-[11px] text-ink bg-[var(--cream)] border border-ink/30 rounded-lg px-3 py-2 font-mono">
+                    <strong className="uppercase text-[10px] text-[var(--crimson)] mr-1.5">Failure Reason:</strong>
+                    {gw.failure_reason}
+                  </div>
+                )}
+
+                {gw.summary && (
+                  <p className="m-0 text-xs text-ink leading-relaxed">
+                    {gw.summary}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Sensor Provenance & Telemetry Verification Summary */}
           <div className="kpi-card p-4 space-y-2.5 bg-[var(--cream-light)]">
-            <div className="flex items-center justify-between pb-2 border-b border-ink/20">
+            <div className="flex items-center justify-between pb-2 border-b border-ink/20 flex-wrap gap-2">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[var(--teal)] animate-pulse" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[var(--teal)]" />
                 <h3 className="m-0 text-xs font-black text-ink uppercase tracking-wider">
-                  LLM Agentic Tool-Calling Verification Trace
+                  Sensor Provenance &amp; Evidence Verification
                 </h3>
               </div>
               <span className="text-[10px] font-bold text-[var(--muted)] font-mono">
-                Model: {investigationData?.model_used || 'Ollama llama3.1:8b (Local LLM)'}
+                Pipeline: {investigationData ? 'Backend Orchestrator' : 'Local Preview (No Backend Report)'}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 font-mono text-[11px]">
-              <div className="p-2 bg-[var(--cream)] rounded border border-ink/20">
-                <div className="text-[9px] font-black text-[var(--muted)] uppercase">1. check_url_validity</div>
-                <div className="font-black text-ink mt-0.5 truncate">RFC 3986 Valid</div>
-                <div className="text-[9px] text-[var(--green)] font-bold">4.2 ms • PASS</div>
-              </div>
+            {(() => {
+              const ev = investigationData?.agent_evidence || {};
+              const dnsMetrics = ev.dns_infra?.raw_metrics || {};
+              const domMetrics = ev.domain_intel?.raw_metrics || {};
+              const repMetrics = ev.reputation?.raw_metrics || {};
+              const visMetrics = ev.visual_analysis?.raw_metrics || {};
+              const urlProv = ev.url_analysis?.provenance || 'Unavailable';
+              const domProv = ev.domain_intel?.field_provenance?.whois || ev.domain_intel?.provenance || 'Unavailable';
+              const tlsProv = ev.dns_infra?.field_provenance?.tls_handshake || ev.dns_infra?.provenance || 'Unavailable';
+              const visProv = ev.visual_analysis?.provenance || 'Unavailable';
+              const repProv = ev.reputation?.provenance || 'Unavailable';
+              const vt = repMetrics.virustotal;
 
-              <div className="p-2 bg-[var(--cream)] rounded border border-ink/20">
-                <div className="text-[9px] font-black text-[var(--muted)] uppercase">2. query_whois_dns</div>
-                <div className="font-black text-ink mt-0.5 truncate">
-                  {investigationData?.decision_matrix?.dns_resolvable === false
-                    ? 'NXDOMAIN / No A Record'
-                    : isSuspicious
-                    ? 'Anon WHOIS / 11d'
-                    : 'Verified Delegation'}
-                </div>
-                <div className={`text-[9px] font-bold ${investigationData?.decision_matrix?.dns_resolvable === false || isSuspicious ? 'text-[var(--brick)]' : 'text-[var(--green)]'}`}>
-                  {investigationData?.decision_matrix?.dns_resolvable === false ? '34.2 ms • NXDOMAIN' : isSuspicious ? '34.2 ms • FLAGGED' : '34.2 ms • CLEAN'}
-                </div>
-              </div>
+              const tiles = [
+                {
+                  key: '1. url_lexical',
+                  value: ev.url_analysis ? `${ev.url_analysis.verdict} (${ev.url_analysis.raw_metrics?.url_length ?? '-'} chars)` : 'No URL probe',
+                  prov: urlProv
+                },
+                {
+                  key: '2. whois_domain',
+                  value: domMetrics.registrar || domMetrics.whois_status || 'WHOIS Unavailable',
+                  prov: domProv
+                },
+                {
+                  key: '3. dns_tls_probe',
+                  value: ev.dns_infra ? (dnsMetrics.dns_resolvable ? (dnsMetrics.tls_valid ? 'DNS Resolved • TLS OK' : 'DNS Resolved • No TLS') : 'NXDOMAIN / Failed') : 'No DNS probe',
+                  prov: tlsProv
+                },
+                {
+                  key: '4. visual_capture',
+                  value: ev.visual_analysis ? (visMetrics.has_screenshot ? 'Screenshot Captured' : 'No Screenshot') : 'No capture run',
+                  prov: visProv
+                },
+                {
+                  key: '5. reputation_vt',
+                  value: vt ? `VT ${vt.malicious ?? 0}/${vt.total_vendors ?? 0} Flags` : 'Feeds Unavailable',
+                  prov: repProv
+                }
+              ];
 
-              <div className="p-2 bg-[var(--cream)] rounded border border-ink/20">
-                <div className="text-[9px] font-black text-[var(--muted)] uppercase">3. check_tls_cert</div>
-                <div className="font-black text-ink mt-0.5 truncate">
-                  {investigationData?.decision_matrix?.dns_resolvable === false
-                    ? 'No TLS Handshake (Offline)'
-                    : url.startsWith('https://')
-                    ? 'TLS 1.3 Active'
-                    : 'Cleartext HTTP'}
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 font-mono text-[11px]">
+                  {tiles.map((t) => (
+                    <div key={t.key} className="p-2 bg-[var(--cream)] rounded border border-ink/20 space-y-1">
+                      <div className="text-[9px] font-black text-[var(--muted)] uppercase">{t.key}</div>
+                      <div className="font-black text-ink truncate" title={t.value}>{t.value}</div>
+                      <ProvenanceBadge provenance={t.prov} />
+                    </div>
+                  ))}
                 </div>
-                <div className={`text-[9px] font-bold ${investigationData?.decision_matrix?.dns_resolvable === false ? 'text-[var(--red)]' : 'text-[var(--teal)]'}`}>
-                  {investigationData?.decision_matrix?.dns_resolvable === false ? '22.1 ms • FAILED' : '22.1 ms • INSPECTED'}
-                </div>
-              </div>
-
-              <div className="p-2 bg-[var(--cream)] rounded border border-ink/20">
-                <div className="text-[9px] font-black text-[var(--muted)] uppercase">4. scan_brand_lure</div>
-                <div className="font-black text-ink mt-0.5 truncate">
-                  {investigationData?.decision_matrix?.dns_resolvable === false
-                    ? 'Ghost Host / Dead Lure'
-                    : isSuspicious
-                    ? 'Brand Spoof Mismatch'
-                    : 'Nominal Lure'}
-                </div>
-                <div className={`text-[9px] font-bold ${investigationData?.decision_matrix?.dns_resolvable === false || isSuspicious ? 'text-[var(--red)]' : 'text-[var(--green)]'}`}>
-                  {investigationData?.decision_matrix?.dns_resolvable === false ? '41.5 ms • GHOST' : isSuspicious ? '41.5 ms • SPOOF' : '41.5 ms • BENIGN'}
-                </div>
-              </div>
-
-              <div className="p-2 bg-[var(--cream)] rounded border border-ink/20">
-                <div className="text-[9px] font-black text-[var(--muted)] uppercase">5. check_reputation</div>
-                <div className="font-black text-ink mt-0.5 truncate">
-                  {investigationData?.decision_matrix?.dns_resolvable === false
-                    ? 'Uncorrelated Sinkhole'
-                    : isMalicious
-                    ? 'VT 73/90 Flags'
-                    : isSuspicious
-                    ? 'PhishTank Pending'
-                    : '0 Blocklist Flags'}
-                </div>
-                <div className={`text-[9px] font-bold ${isMalicious || investigationData?.decision_matrix?.dns_resolvable === false ? 'text-[var(--red)]' : isSuspicious ? 'text-[var(--amber)]' : 'text-[var(--green)]'}`}>
-                  30.7 ms • {investigationData?.decision_matrix?.dns_resolvable === false ? 'FLAGGED' : isMalicious ? 'MATCH' : isSuspicious ? 'MATCH' : 'CLEAN'}
-                </div>
-              </div>
-            </div>
+              );
+            })()}
           </div>
 
           {/* 8 Agent Findings Grid */}
@@ -507,6 +771,26 @@ export default function ThreatReportView({
                       : '#4E9A51';
                 const scoreTextColor = isDone ? 'var(--cream)' : 'var(--muted)';
                 const findingText = breakdownItem?.evidence_summary || finding?.summary || outputs[agent.id] || (isDone ? `Agent ${agent.name} verified and found nominal baseline.` : 'Awaiting analysis handoff.');
+                const rawExecStatus = breakdownItem?.collection_status || finding?.collection_status || (isDone ? 'completed' : 'pending');
+                const execStatusLabel =
+                  rawExecStatus === 'timed_out'
+                    ? 'TIMED OUT'
+                    : rawExecStatus === 'failed'
+                    ? 'FAILED'
+                    : rawExecStatus === 'partial'
+                    ? 'PARTIAL'
+                    : rawExecStatus === 'completed'
+                    ? 'COMPLETED'
+                    : 'PENDING';
+                const execStatusClasses =
+                  rawExecStatus === 'failed' || rawExecStatus === 'timed_out'
+                    ? 'bg-[var(--red)] text-white border-ink'
+                    : rawExecStatus === 'partial'
+                    ? 'bg-[var(--amber)] text-ink border-ink'
+                    : rawExecStatus === 'completed'
+                    ? 'bg-[var(--teal)] text-[var(--cream)] border-ink'
+                    : 'bg-[var(--cream-dark)] text-[var(--muted)] border-ink/40';
+                const structSummary = breakdownItem?.structured_summary || finding?.structured_summary || null;
 
                 return (
                   <div key={agent.id} className="kpi-card flex flex-col justify-between">
@@ -533,14 +817,60 @@ export default function ThreatReportView({
                           </span>
                         )}
                       </div>
-                      <p className="m-0 text-xs font-medium leading-relaxed text-ink bg-[var(--cream)] p-2.5 rounded border border-ink/10">
-                        {findingText}
-                      </p>
+                      {structSummary ? (
+                        <div className="text-[11px] leading-snug text-ink bg-[var(--cream)] p-2.5 rounded border border-ink/10 space-y-1">
+                          <div><strong>Checked:</strong> {structSummary.checked}</div>
+                          <div><strong>Tool/Source:</strong> <span className="font-mono text-[10px]">{structSummary.tool_or_source}</span></div>
+                          <div><strong>Found:</strong> {structSummary.found}</div>
+                          {Array.isArray(structSummary.linked_evidence_ids) && structSummary.linked_evidence_ids.length > 0 && (
+                            <div className="font-mono text-[10px] text-ink/80 truncate">
+                              <strong>Evidence IDs:</strong> {structSummary.linked_evidence_ids.join(', ')}
+                            </div>
+                          )}
+                          <div><strong>Risk effect:</strong> {structSummary.risk_implication}</div>
+                          <div>
+                            <strong>Could not verify:</strong>{' '}
+                            {Array.isArray(structSummary.could_not_verify) && structSummary.could_not_verify.length > 0
+                              ? structSummary.could_not_verify.join(', ')
+                              : 'None'}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="m-0 text-xs font-medium leading-relaxed text-ink bg-[var(--cream)] p-2.5 rounded border border-ink/10">
+                          {findingText}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="mt-3 pt-2 border-t border-ink/20 flex justify-between text-[10px] text-[var(--muted)] font-bold">
-                      <span>STATUS: {isDone ? 'COMPLETE' : 'IN_QUEUE'}</span>
-                      <span>WEIGHT: {breakdownItem ? `${breakdownItem.weight_pct}%` : '12.5%'}</span>
+                    <div className="mt-3 pt-2 border-t border-ink/20 space-y-1.5 text-[10px] text-[var(--muted)] font-bold">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-full border text-[9px] font-black uppercase ${execStatusClasses}`}>
+                          STATE: {execStatusLabel}
+                        </span>
+                        <ProvenanceBadge provenance={breakdownItem?.provenance || finding?.provenance || (effectiveDemoMode ? 'Simulated' : 'Unavailable')} />
+                      </div>
+                      {(breakdownItem?.evidence_id || finding?.evidence_id || breakdownItem?.source || finding?.source) && (
+                        <div className="font-mono text-[9px] text-ink/80 bg-[var(--cream-dark)]/60 rounded px-2 py-1 space-y-0.5 border border-ink/10">
+                          {(breakdownItem?.evidence_id || finding?.evidence_id) && (
+                            <div className="truncate">ID: {breakdownItem?.evidence_id || finding?.evidence_id}</div>
+                          )}
+                          {(breakdownItem?.source || finding?.source) && (
+                            <div className="truncate">
+                              SRC: {breakdownItem?.source || finding?.source}
+                            </div>
+                          )}
+                          {(breakdownItem?.source_ref || finding?.source_ref) && (
+                            <div className="truncate text-[var(--brick)] font-black">
+                              FIXTURE/REPLAY: {breakdownItem?.source_ref || finding?.source_ref}
+                            </div>
+                          )}
+                          {(breakdownItem?.collected_at || finding?.collected_at) && (
+                            <div className="truncate text-[var(--muted)]">
+                              TS: {breakdownItem?.collected_at || finding?.collected_at}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -557,6 +887,8 @@ export default function ThreatReportView({
           consensusVerdict={investigationData?.debate_consensus || (isMalicious ? 'CONFIRMED MALICIOUS PHISHING' : isSuspicious ? 'SUSPICIOUS / GHOST DOMAIN' : 'CONFIRMED BENIGN')}
           targetUrl={url}
           threatScore={effectiveScore}
+          demoMode={effectiveDemoMode}
+          debateProvenance={investigationData?.provenance_summary?.debate_verification || null}
         />
       )}
 
@@ -565,6 +897,7 @@ export default function ThreatReportView({
         <MemoryGraphViewer
           threatGraph={investigationData?.threat_graph || null}
           targetUrl={url}
+          demoMode={effectiveDemoMode}
         />
       )}
 
@@ -575,6 +908,7 @@ export default function ThreatReportView({
           targetUrl={url}
           screenshotDataUri={investigationData?.screenshot_data_uri || null}
           domData={investigationData?.dom_data || null}
+          demoMode={Boolean(investigationData?.demo_mode)}
         />
       )}
     </section>

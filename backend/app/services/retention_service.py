@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import Optional
+from typing import Any, Optional
 from sqlalchemy.orm import Session
 from backend.app.models.db_models import InvestigationDB
 
@@ -42,21 +42,26 @@ def prune_screenshot_files(max_keep: int = MAX_RETENTION_LIMIT) -> int:
         logger.warning(f"Error while pruning screenshot files: {e}")
         return 0
 
-def prune_investigations_and_screenshots(db: Session, max_keep: int = MAX_RETENTION_LIMIT) -> int:
+def prune_investigations_and_screenshots(
+    db: Session,
+    max_keep: int = MAX_RETENTION_LIMIT,
+    owner_id: Optional[str] = None,
+) -> int:
     """
-    Maintains a strict rolling window of the last `max_keep` (15) scans in the database.
+    Maintains a rolling window of the last `max_keep` (15) scans (scoped per owner when provided).
     Automatically deletes older scans and their associated screenshot files.
     """
     try:
-        # Get all investigations ordered newest first
-        investigations = db.query(InvestigationDB).order_by(InvestigationDB.created_at.desc()).all()
+        query = db.query(InvestigationDB)
+        if owner_id is not None:
+            query = query.filter(InvestigationDB.owner_id == owner_id)
+        investigations = query.order_by(InvestigationDB.created_at.desc()).all()
         total = len(investigations)
 
         deleted_db_count = 0
         if total > max_keep:
             to_delete = investigations[max_keep:]
             for old_inv in to_delete:
-                # Remove screenshot file if it exists
                 ss_file = os.path.join(SCREENSHOTS_DIR, f"{old_inv.id}.png")
                 if os.path.exists(ss_file):
                     try:
@@ -70,7 +75,6 @@ def prune_investigations_and_screenshots(db: Session, max_keep: int = MAX_RETENT
             db.commit()
             logger.info(f"Auto-pruned {deleted_db_count} old scans from database (retaining latest {max_keep}).")
 
-        # Also prune disk screenshot files to match max_keep
         prune_screenshot_files(max_keep)
 
         return deleted_db_count
@@ -78,3 +82,26 @@ def prune_investigations_and_screenshots(db: Session, max_keep: int = MAX_RETENT
         logger.error(f"Error during investigations retention prune: {e}")
         db.rollback()
         return 0
+
+
+def save_investigation_report(db: Session, report: Any, owner_id: Optional[str]) -> InvestigationDB:
+    """Persist an InvestigationReport owned by `owner_id` and enforce per-owner rolling retention."""
+    if getattr(report, "owner_id", None) != owner_id:
+        report.owner_id = owner_id
+    db_record = InvestigationDB(
+        id=report.id,
+        owner_id=owner_id,
+        target_url=report.target_url,
+        domain=report.domain,
+        overall_verdict=report.overall_verdict,
+        risk_score=report.risk_score,
+        risk_tier=report.risk_tier,
+        confidence=report.confidence,
+        summary=report.summary,
+        targeted_brand=report.targeted_brand,
+        report_data=report.model_dump(),
+    )
+    db.add(db_record)
+    db.commit()
+    prune_investigations_and_screenshots(db, max_keep=MAX_RETENTION_LIMIT, owner_id=owner_id)
+    return db_record

@@ -8,17 +8,90 @@ import VisualPreview from './components/VisualPreview';
 import ModelGatewayPanel from './components/ModelGatewayPanel';
 import HistoryDrawer from './components/HistoryDrawer';
 import StixExportModal from './components/StixExportModal';
+import LiveStreamPanel from './components/LiveStreamPanel';
 import {
   getSystemStatus,
   getInvestigations,
   getInvestigationById,
   postInvestigate,
-  getGatewayMetrics
+  streamInvestigate,
+  getGatewayMetrics,
+  getAuthToken,
+  setAuthToken
 } from './api/client';
+import {
+  createInitialStreamState,
+  applyStreamEvent,
+  cancelStreamState,
+  markStreamDisconnected,
+  markStreamTimedOut
+} from './utils/streamReducer';
 import { Shield, Play, Pause, SkipForward, RotateCcw, Activity, Server, FileText, Database, Cpu, Scale, Network, Eye, BarChart3 } from 'lucide-react';
 
 const MGR_START = { x: 432, y: 368 };
 const MGR_DESK = { x: 446, y: 356 };
+
+export const IDLE_NARRATION = (
+  <>
+    Enter a URL above and click <strong>Analyze URL</strong>. AMACTI Manager will brief all 8 specialist agents, who gather at the central desk, perform sequential file handoffs, and return findings.
+  </>
+);
+
+export function buildTargetBriefingNarration(target) {
+  const truncatedTarget = `${target.substring(0, 50)}${target.length > 50 ? '…' : ''}`;
+  return (
+    <>
+      AMACTI Manager received project dossier for: <strong>{truncatedTarget}</strong>. All agents gathering at middle desk for briefing and file handover.
+    </>
+  );
+}
+
+export function buildDecisionSynthesisNarration(verdictLabel, riskScore, rationale) {
+  return (
+    <>
+      <strong>Decision Agent</strong> synthesized findings from all 8 specialist agents. <strong>Verdict: {verdictLabel}</strong> (Aggregated Score: {riskScore}/100). {rationale}
+    </>
+  );
+}
+
+export function normalizeReportVerdict(rawVerdict) {
+  const raw = typeof rawVerdict === 'string' ? rawVerdict.trim().toLowerCase() : '';
+  if (raw === 'malicious') return 'malicious';
+  if (raw === 'suspicious') return 'suspicious';
+  if (raw === 'insufficient_evidence' || raw === 'insufficient') return 'insufficient_evidence';
+  if (raw === 'benign' || raw === 'safe') return 'safe';
+  return 'insufficient_evidence';
+}
+
+export function createInvestigationRequestTracker() {
+  let seq = 0;
+  let activeController = null;
+
+  return {
+    begin() {
+      if (activeController) {
+        activeController.abort();
+      }
+      seq += 1;
+      activeController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      return {
+        id: seq,
+        signal: activeController ? activeController.signal : undefined
+      };
+    },
+    invalidate() {
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+      seq += 1;
+      return seq;
+    },
+    isCurrent(id) {
+      return id === seq;
+    }
+  };
+}
 
 function generateFindings(url, agentId) {
   const isOfficial = /google\.com|github\.com|wikipedia\.org|onlinesbi\.sbi|microsoft\.com|gov\.in|pages\.dev|vercel\.app|netlify\.app|github\.io/i.test(url);
@@ -119,10 +192,9 @@ export default function App() {
   const [allIoCs, setAllIoCs] = useState([]);
   const [threatScore, setThreatScore] = useState(0);
   const [verdict, setVerdict] = useState('safe');
-  const [narration, setNarration] = useState(
-    'Enter a URL above and click <strong>Analyze URL</strong>. AMACTI Manager will brief all 8 specialist agents, who gather at the central desk, perform sequential file handoffs, and return findings.'
-  );
+  const [narration, setNarration] = useState(IDLE_NARRATION);
   const [stageStatusLabel, setStageStatusLabel] = useState('Awaiting URL');
+  const [backendStatus, setBackendStatus] = useState('idle'); // 'idle' | 'pending' | 'complete' | 'failed'
 
   // Office Actors State
   const [manager, setManager] = useState({
@@ -148,11 +220,22 @@ export default function App() {
   // Modals & History
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isStixModalOpen, setIsStixModalOpen] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
   const [investigations, setInvestigations] = useState([]);
   const [currentReport, setCurrentReport] = useState(null);
   const reportRef = useRef(null);
+  const requestTrackerRef = useRef(null);
+  if (!requestTrackerRef.current) {
+    requestTrackerRef.current = createInvestigationRequestTracker();
+  }
+  const wsAbortRef = useRef(null);
+  const [streamState, setStreamState] = useState(() => createInitialStreamState(0));
+  const streamStateRef = useRef(streamState);
   const [systemStatus, setSystemStatus] = useState(null);
   const [gatewayMetrics, setGatewayMetrics] = useState(null);
+  const [authRequired, setAuthRequired] = useState(() => !getAuthToken());
+  const [tokenInput, setTokenInput] = useState(() => getAuthToken());
+  const [authErrorMsg, setAuthErrorMsg] = useState('');
 
   const fileInputRef = useRef(null);
 
@@ -212,21 +295,39 @@ export default function App() {
     };
   }, [phase, activeIdx, progress, playing, speed, completed, manager, agents, file, activeUrl, verdict, threatScore, allIoCs, outputs]);
 
-  // Load initial backend status and history
-  useEffect(() => {
-    getSystemStatus().then(setSystemStatus).catch(() => { });
+  const refreshDashboardData = useCallback(() => {
+    if (!getAuthToken()) {
+      setAuthRequired(true);
+      return () => {};
+    }
+    const tracker = requestTrackerRef.current;
+    const { id: initReqId, signal: initSignal } = tracker.begin();
+    getSystemStatus()
+      .then((s) => {
+        setSystemStatus(s);
+        setAuthRequired(false);
+        setAuthErrorMsg('');
+      })
+      .catch((err) => {
+        if (err?.status === 401 || err?.status === 403) {
+          setAuthToken('');
+          setAuthRequired(true);
+          setAuthErrorMsg('Invalid Bearer token — check AMACTI_ADMIN_TOKEN or AMACTI_API_TOKEN and try again.');
+        }
+      });
     getInvestigations(15).then((data) => {
+      if (!tracker.isCurrent(initReqId)) return;
       setInvestigations(data || []);
-      if (data && data.length > 0) {
-        getInvestigationById(data[0].id).then((fullRep) => {
+      if (data && data.length > 0 && !reportRef.current) {
+        getInvestigationById(data[0].id, { signal: initSignal }).then((fullRep) => {
+          if (!tracker.isCurrent(initReqId)) return;
           if (fullRep) {
             reportRef.current = fullRep;
             setCurrentReport(fullRep);
+            setBackendStatus('complete');
             setActiveUrl(fullRep.target_url);
             setUrlInput(fullRep.target_url);
-            const rawV = (fullRep.overall_verdict || 'suspicious').toLowerCase();
-            const cleanV = rawV === 'malicious' ? 'malicious' : rawV === 'suspicious' ? 'suspicious' : 'safe';
-            setVerdict(cleanV);
+            setVerdict(normalizeReportVerdict(fullRep.overall_verdict));
             if (typeof fullRep.risk_score === 'number') {
               setThreatScore(fullRep.risk_score);
             }
@@ -235,7 +336,15 @@ export default function App() {
       }
     }).catch(() => { });
     getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
+    return () => {
+      tracker.invalidate();
+    };
   }, []);
+
+  // Load initial backend status and history
+  useEffect(() => {
+    return refreshDashboardData();
+  }, [refreshDashboardData]);
 
   const addLog = useCallback((text, color = '#232024') => {
     const stamp = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -258,7 +367,11 @@ export default function App() {
         working: false
       }))
     );
-    setNarration('<strong>AMACTI Manager</strong> gathers all 8 specialist agents at the central desk for the project briefing. Handing off dossier to <strong>Domain Inspector (WS-1)</strong>.');
+    setNarration(
+      <>
+        <strong>AMACTI Manager</strong> gathers all 8 specialist agents at the central desk for the project briefing. Handing off dossier to <strong>Domain Inspector (WS-1)</strong>.
+      </>
+    );
     addLog('AMACTI Manager assembled all 8 agents at central desk; project dossier received.', 'var(--teal)');
   }, [addLog]);
 
@@ -278,9 +391,17 @@ export default function App() {
       }))
     );
     if (idx === 0) {
-      setNarration(`<strong>Domain Inspector (RECON)</strong> takes the file, returns to Desk 01, sits down, and begins analyzing.`);
+      setNarration(
+        <>
+          <strong>Domain Inspector (RECON)</strong> takes the file, returns to Desk 01, sits down, and begins analyzing.
+        </>
+      );
     } else {
-      setNarration(`<strong>${cur.name}</strong> sits at their workstation, types, and performs <strong>${cur.role}</strong> with the dossier.`);
+      setNarration(
+        <>
+          <strong>{cur.name}</strong> sits at their workstation, types, and performs <strong>{cur.role}</strong> with the dossier.
+        </>
+      );
     }
     addLog(`${cur.name} started: ${cur.role}…`, 'var(--teal)');
   }, [agents, addLog]);
@@ -290,15 +411,36 @@ export default function App() {
     setPlaying(false);
     setFile((prev) => ({ ...prev, visible: false }));
     const rep = reportRef.current || currentReport;
-    const effVerdict = rep?.overall_verdict ? rep.overall_verdict.toLowerCase() : verdict;
-    const effScore = rep && typeof rep.risk_score === 'number' ? rep.risk_score : threatScore;
-    const vLabel = effVerdict === 'malicious' ? '⛔ MALICIOUS' : effVerdict === 'suspicious' ? '⚠️ SUSPICIOUS' : '✅ CLEAN';
-    setStageStatusLabel(`Analysis Complete — ${vLabel}`);
-    setNarration(
-      `<strong>AMACTI Manager</strong> received compiled threat report from SCRIBE, placed it on the central desk, and activated the 3D hologram presentation. <strong>Verdict: ${vLabel}</strong> (Threat Score: ${effScore}/100)`
-    );
-    addLog(`Analysis complete! Verdict: ${vLabel} · Threat Score: ${effScore}/100 · IoCs: ${allIoCs.length}`, 'var(--brick)');
-  }, [currentReport, verdict, threatScore, allIoCs.length, addLog]);
+    if (rep) {
+      const effVerdict = normalizeReportVerdict(rep.overall_verdict);
+      const effScore = typeof rep.risk_score === 'number' ? rep.risk_score : threatScore;
+      const vLabel =
+        effVerdict === 'malicious'
+          ? '⛔ MALICIOUS'
+          : effVerdict === 'suspicious'
+          ? '⚠️ SUSPICIOUS'
+          : effVerdict === 'insufficient_evidence'
+          ? '❓ INSUFFICIENT EVIDENCE'
+          : '✅ CLEAN';
+      setStageStatusLabel(`Live Analysis Complete — ${vLabel}`);
+      setNarration(
+        <>
+          <strong>AMACTI Manager</strong> completed the simulated office relay and received live verdict: <strong>{vLabel}</strong> (Score: {effScore}/100).
+        </>
+      );
+      addLog(`Live analysis verified! Verdict: ${vLabel} · Threat Score: ${effScore}/100 · IoCs: ${allIoCs.length}`, 'var(--brick)');
+    } else if (backendStatus === 'pending') {
+      setStageStatusLabel('Office Animation Complete · Waiting for Live Backend Result');
+      setNarration(
+        <>
+          <strong>Simulated UI Relay</strong> finished its visual sequence. Still waiting on live backend investigation result for this URL.
+        </>
+      );
+      addLog('Simulated UI office relay finished; live backend investigation still running…', 'var(--teal)');
+    } else {
+      setStageStatusLabel('Office Animation Complete · Live Result Unavailable');
+    }
+  }, [currentReport, backendStatus, threatScore, allIoCs.length, addLog]);
 
   const beginReturnToOwnDesk = useCallback((idx) => {
     setPhase('RETURN_TO_DESK');
@@ -309,7 +451,11 @@ export default function App() {
       prev.map((a, i) => (i === idx ? { ...a, start: { ...a.pos }, target: { ...a.desk }, moving: true } : a))
     );
     setStageStatusLabel(`${next?.name} Working · ${cur.name} Returning`);
-    setNarration(`Findings dossier passed to <strong>${next?.name}</strong>! <strong>${cur.name}</strong> returns to their workstation.`);
+    setNarration(
+      <>
+        Findings dossier passed to <strong>{next?.name}</strong>! <strong>{cur.name}</strong> returns to their workstation.
+      </>
+    );
   }, [agents]);
 
   const beginPassToRight = useCallback((idx) => {
@@ -329,7 +475,11 @@ export default function App() {
         prev.map((a, i) => (i === idx ? { ...a, start: { ...a.pos }, target: { ...next.desk }, moving: true } : a))
       );
       setStageStatusLabel(`${cur.name} → ${next.name} File Handover`);
-      setNarration(`<strong>${cur.name}</strong> completed analysis (score: ${cur.score}/100), leaves workstation, walks to <strong>${next.name}</strong>'s desk, and hands over the file.`);
+      setNarration(
+        <>
+          <strong>{cur.name}</strong> completed analysis (score: {cur.score}/100), leaves workstation, walks to <strong>{next.name}</strong>&apos;s desk, and hands over the file.
+        </>
+      );
     } else {
       setPhase('RETURN_TO_MANAGER');
       setProgress(0);
@@ -337,7 +487,11 @@ export default function App() {
         prev.map((a, i) => (i === 7 ? { ...a, start: { ...a.pos }, target: { x: MGR_DESK.x + 22, y: MGR_DESK.y + 18 }, moving: true } : a))
       );
       setStageStatusLabel('Report Compiler → AMACTI Manager Handover');
-      setNarration('<strong>Report Compiler (SCRIBE)</strong> synthesized all findings into the final threat dossier, walks to the central desk, and hands it over to <strong>AMACTI Manager</strong>.');
+      setNarration(
+        <>
+          <strong>Report Compiler (SCRIBE)</strong> synthesized all findings into the final threat dossier, walks to the central desk, and hands it over to <strong>AMACTI Manager</strong>.
+        </>
+      );
       addLog('Report Compiler handed final dossier to AMACTI Manager — displaying hologram results.', 'var(--navy)');
     }
   }, [agents, outputs, addLog]);
@@ -352,7 +506,8 @@ export default function App() {
       lastTime = now;
 
       const s = simRef.current;
-      if (s.playing && s.phase !== 'IDLE' && s.phase !== 'DASHBOARD_READY') {
+      // When backend WebSocket streaming is active, backend events drive phases & agent states rather than blind timer progression.
+      if (s.playing && s.phase !== 'IDLE' && s.phase !== 'DASHBOARD_READY' && streamStateRef.current.status !== 'streaming') {
         const spd = s.speed;
 
         if (s.phase === 'FLY_TO_DESK') {
@@ -471,17 +626,116 @@ export default function App() {
     return () => cancelAnimationFrame(animId);
   }, [beginMeetingAssembly, beginAgentWork, beginPassToRight, beginReturnToOwnDesk, finishAllAndOpenDashboard]);
 
-  // Start URL Analysis
+  const applyCompletedReport = (rep, { persistenceFailed = false, persistenceError = null } = {}) => {
+    reportRef.current = rep;
+    setCurrentReport(rep);
+    setBackendStatus('complete');
+    setPhase('DASHBOARD_READY');
+    setPlaying(false);
+    setFile((prev) => ({ ...prev, visible: false }));
+    setManager((m) => ({ ...m, pos: { ...MGR_DESK }, flying: false }));
+
+    if (!rep) return;
+
+    const cleanV = normalizeReportVerdict(rep.overall_verdict);
+    const repPresence = rep.evidence_quality?.site_presence || rep.decision_matrix?.site_presence || null;
+    const isMissingDomain = repPresence === 'DOMAIN_NOT_PRESENT' || (cleanV === 'insufficient_evidence' && rep.decision_matrix?.dns_resolvable === false);
+    const isPlaceholder = repPresence === 'PLACEHOLDER_COMING_SOON';
+    const vLabel =
+      cleanV === 'malicious'
+        ? '⛔ MALICIOUS'
+        : cleanV === 'suspicious'
+        ? '⚠️ SUSPICIOUS'
+        : isMissingDomain
+        ? '🚫 URL NOT PRESENT (NXDOMAIN)'
+        : cleanV === 'insufficient_evidence'
+        ? '❓ INSUFFICIENT EVIDENCE'
+        : isPlaceholder
+        ? '🚧 COMING SOON / PLACEHOLDER'
+        : '✅ CLEAN';
+    setVerdict(cleanV);
+    if (typeof rep.risk_score === 'number') {
+      setThreatScore(rep.risk_score);
+    }
+    setStageStatusLabel(
+      persistenceFailed
+        ? `Analysis Complete (Save Failed) — ${vLabel}`
+        : `Live Analysis Complete — ${vLabel}`
+    );
+    if (rep.decision_matrix?.arbiter_rationale) {
+      setNarration(
+        buildDecisionSynthesisNarration(vLabel, rep.risk_score, rep.decision_matrix.arbiter_rationale)
+      );
+    }
+
+    const breakdown = rep.decision_matrix?.weights_breakdown || [];
+    const updatedOutputs = {};
+    const doneIds = new Set();
+
+    setAgents((prev) =>
+      prev.map((a) => {
+        const item = breakdown.find(
+          (b) => b.agent_id === a.id || b.agent_name.toLowerCase().includes(a.shortLabel.toLowerCase())
+        );
+        const finding = rep.agent_findings?.[String(a.id)] || rep.agent_findings?.[a.name];
+        const score = item ? item.raw_score : (finding?.score ?? a.score);
+        const text = finding?.summary || item?.evidence_summary;
+        if (text) {
+          updatedOutputs[a.id] = text;
+        }
+        doneIds.add(a.id);
+        return {
+          ...a,
+          pos: { ...a.desk },
+          target: { ...a.desk },
+          moving: false,
+          working: false,
+          done: true,
+          score
+        };
+      })
+    );
+    setCompleted(doneIds);
+    setOutputs(updatedOutputs);
+
+    const newIoCs = [];
+    if (rep.decision_matrix?.dns_resolvable === false || rep.dom_data?.error_code) {
+      newIoCs.push('unresolvable-domain', 'nxdomain-ghost', 'unreachable-host');
+    }
+    if (rep.targeted_brand) {
+      newIoCs.push('brand-spoof', 'cred-harvest');
+    }
+    setAllIoCs([...new Set(newIoCs)]);
+
+    if (rep.decision_matrix?.arbiter_rationale) {
+      addLog(`Decision Agent: ${rep.decision_matrix.arbiter_rationale}`, 'var(--navy)');
+    }
+    if (persistenceFailed && persistenceError) {
+      addLog(`Report save failed (verdict computed cleanly): ${persistenceError}`, 'var(--red)');
+    }
+  };
+
+  // Start URL Analysis driven by real WebSocket backend events
   const handleAnalyzeURL = (overrideUrl) => {
     const target = (typeof overrideUrl === 'string' ? overrideUrl : urlInput).trim() || 'https://example.com';
-    setActiveUrl(target);
-    const verd = getURLVerdict(target);
-    setVerdict(verd);
+    if (!getAuthToken()) {
+      setAuthRequired(true);
+      setAuthErrorMsg('Sign in with your Bearer token before analyzing URLs.');
+      setPlaying(false);
+      setPhase('IDLE');
+      setBackendStatus('idle');
+      setStageStatusLabel('Authentication Required — Sign In Above');
+      return;
+    }
+    wsAbortRef.current?.();
+    wsAbortRef.current = null;
 
-    // Reset Simulation & Report for fresh live analysis
+    setActiveUrl(target);
+    setBackendStatus('pending');
+    setVerdict('insufficient_evidence');
     reportRef.current = null;
     setCurrentReport(null);
-    setPhase('FLY_TO_DESK');
+    setPhase('CALL_MEETING');
     setProgress(0);
     setPlaying(true);
     setCompleted(new Set());
@@ -493,14 +747,11 @@ export default function App() {
       target: { ...MGR_DESK },
       flying: true
     });
-
-    const newOutputs = {};
-    const detectedIoCs = [];
-    const newAgents = AGENT_DEFS.map((d) => {
-      const f = generateFindings(target, d.id);
-      newOutputs[d.id] = f.text;
-      if (f.iocs) detectedIoCs.push(...f.iocs);
-      return {
+    setOutputs({});
+    setAllIoCs([]);
+    setThreatScore(0);
+    setAgents(
+      AGENT_DEFS.map((d) => ({
         ...d,
         pos: { ...d.desk },
         start: { ...d.desk },
@@ -508,93 +759,210 @@ export default function App() {
         moving: false,
         working: false,
         done: false,
-        score: f.score
-      };
-    });
-
-    setOutputs(newOutputs);
-    const uniqueIoCs = [...new Set(detectedIoCs)];
-    setAllIoCs(uniqueIoCs);
-    const avgScore = Math.round(newAgents.reduce((s, a) => s + a.score, 0) / newAgents.length);
-    setThreatScore(avgScore);
-    setAgents(newAgents);
+        score: 0
+      }))
+    );
     setFile({ visible: false, pos: { x: 480, y: 282 } });
 
-    setStageStatusLabel('Project Arrived — AMACTI Manager Briefing');
-    setNarration(
-      `AMACTI Manager received project dossier for: <strong>${target.substring(0, 50)}${target.length > 50 ? '…' : ''}</strong>. All agents gathering at middle desk for briefing and file handover.`
-    );
-    addLog(`AMACTI Manager received project dossier for threat analysis: ${target}`, 'var(--navy)');
+    setStageStatusLabel('Live Investigation Connecting...');
+    setNarration(buildTargetBriefingNarration(target));
+    addLog(`Started live backend WebSocket investigation for: ${target}`, 'var(--navy)');
 
-    // Concurrently trigger backend investigation with real live browser and DNS probing
-    postInvestigate(target)
-      .then((rep) => {
-        reportRef.current = rep;
-        setCurrentReport(rep);
-        if (rep) {
-          // 1. Update aggregated threat score and verdict directly from Decision Agent
-          const rawV = (rep.overall_verdict || 'suspicious').toLowerCase();
-          const cleanV = rawV === 'malicious' ? 'malicious' : rawV === 'suspicious' ? 'suspicious' : 'safe';
-          const vLabel = cleanV === 'malicious' ? '⛔ MALICIOUS' : cleanV === 'suspicious' ? '⚠️ SUSPICIOUS' : '✅ CLEAN';
-          setVerdict(cleanV);
-          if (typeof rep.risk_score === 'number') {
-            setThreatScore(rep.risk_score);
+    const { id: reqId, signal } = requestTrackerRef.current.begin();
+    const initStream = createInitialStreamState(reqId);
+    streamStateRef.current = initStream;
+    setStreamState(initStream);
+
+    const runRestFallback = () => {
+      postInvestigate(target, [], { signal, demoMode })
+        .then((rep) => {
+          if (!requestTrackerRef.current.isCurrent(reqId)) return;
+          applyCompletedReport(rep);
+          getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
+          getInvestigations(15).then((data) => setInvestigations(data || [])).catch(() => { });
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError' || !requestTrackerRef.current.isCurrent(reqId)) return;
+          if (err?.status === 401 || err?.status === 403) {
+            setAuthRequired(true);
+            setAuthErrorMsg(err.message);
           }
-          setStageStatusLabel(`Analysis Complete — ${vLabel}`);
-          if (rep.decision_matrix?.arbiter_rationale) {
+          setBackendStatus('failed');
+          setVerdict('insufficient_evidence');
+          setThreatScore(0);
+          setPlaying(false);
+          setPhase('IDLE');
+          setStageStatusLabel(err?.status === 401 ? 'Authentication Required — Enter API Token Below' : 'Live Investigation Failed — Telemetry Unavailable');
+          addLog(`Live backend investigation failed (${err.message}); verdict unavailable.`, 'var(--brick)');
+        });
+    };
+
+    const abortWs = streamInvestigate(target, {
+      demoMode,
+      signal,
+      timeoutMs: 60000,
+      onEvent: (msg) => {
+        if (!requestTrackerRef.current.isCurrent(reqId) || streamStateRef.current.cancelled) return;
+        const nextStream = applyStreamEvent(streamStateRef.current, msg, { currentRunSeq: reqId });
+        if (nextStream === streamStateRef.current) return;
+        streamStateRef.current = nextStream;
+        setStreamState(nextStream);
+
+        const evt = msg?.event || msg?.data || msg;
+        if (msg?.type === 'COMPLETE' && msg.report) {
+          wsAbortRef.current = null;
+          applyCompletedReport(msg.report, {
+            persistenceFailed: Boolean(msg.persistence_failed),
+            persistenceError: msg.persistence_error || nextStream.persistenceError,
+          });
+          getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
+          getInvestigations(15).then((data) => setInvestigations(data || [])).catch(() => { });
+          return;
+        }
+
+        if (msg?.type === 'ERROR') {
+          wsAbortRef.current = null;
+          setBackendStatus('failed');
+          setPlaying(false);
+          setStageStatusLabel('Live Investigation Error');
+          addLog(msg.error || 'Investigation failed over WebSocket.', 'var(--red)');
+          return;
+        }
+
+        if (evt?.event_type === 'persistence_failed') {
+          addLog(`[seq #${evt.seq}] Report persistence failed: ${nextStream.persistenceError}`, 'var(--red)');
+          return;
+        }
+
+        if (evt?.seq && evt?.message) {
+          const logColor =
+            evt.event_type === 'tool_failed'
+              ? 'var(--brick)'
+              : evt.event_type === 'score_updated' || evt.event_type === 'report_completed'
+              ? 'var(--navy)'
+              : 'var(--teal)';
+          addLog(`[seq #${evt.seq}] ${evt.message}`, logColor);
+        }
+
+        if (evt?.event_type === 'investigation_started') {
+          setPhase('CALL_MEETING');
+          setManager((m) => ({ ...m, pos: { ...MGR_DESK }, flying: false }));
+          setStageStatusLabel('Backend Orchestrator Started — Running Sensors');
+        } else if (evt?.event_type === 'agent_started' || evt?.event_type === 'tool_started') {
+          setPhase('AGENT_WORK');
+          setStageStatusLabel(`${evt.agent_name || evt.agent_id || 'Agents'} Active`);
+        }
+
+        if (evt?.event_type === 'score_updated') {
+          if (typeof nextStream.provisionalScore === 'number') {
+            setThreatScore(nextStream.provisionalScore);
+          }
+          if (nextStream.isProvisionalScore) {
+            setStageStatusLabel(`Provisional Score: ${nextStream.provisionalScore}/100 (Awaiting Remaining Agents)`);
             setNarration(
-              `<strong>Decision Agent</strong> synthesized findings from all 8 specialist agents. <strong>Verdict: ${vLabel}</strong> (Aggregated Score: ${rep.risk_score}/100). ${rep.decision_matrix.arbiter_rationale}`
+              <>
+                <strong>Provisional Score ({nextStream.provisionalScore}/100):</strong> Wave-1 sensor evidence scored while downstream checks complete.
+              </>
             );
           }
-
-          // 2. Synchronize all 8 agent scores & findings with Decision Matrix breakdown
-          const breakdown = rep.decision_matrix?.weights_breakdown || [];
-          const updatedOutputs = { ...newOutputs };
-
-          setAgents((prev) =>
-            prev.map((a) => {
-              const item = breakdown.find(
-                (b) => b.agent_id === a.id || b.agent_name.toLowerCase().includes(a.shortLabel.toLowerCase())
-              );
-              const finding = rep.agent_findings?.[String(a.id)] || rep.agent_findings?.[a.name];
-              const score = item ? item.raw_score : (finding?.score ?? a.score);
-              const text = finding?.summary || item?.evidence_summary;
-              if (text) {
-                updatedOutputs[a.id] = text;
-              }
-              return {
-                ...a,
-                score
-              };
-            })
-          );
-
-          setOutputs(updatedOutputs);
-
-          // 3. Collect real IoCs
-          const newIoCs = [...uniqueIoCs];
-          if (rep.decision_matrix?.dns_resolvable === false || rep.dom_data?.error_code) {
-            newIoCs.push('unresolvable-domain', 'nxdomain-ghost', 'unreachable-host');
-          }
-          if (rep.targeted_brand) {
-            newIoCs.push('brand-spoof', 'cred-harvest');
-          }
-          setAllIoCs([...new Set(newIoCs)]);
-
-          // 4. Update narration with Chief Arbiter Decision rationale
-          if (rep.decision_matrix?.arbiter_rationale) {
-            addLog(`Decision Agent: ${rep.decision_matrix.arbiter_rationale}`, 'var(--navy)');
-          }
         }
-        getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
-        getInvestigations(15).then((data) => setInvestigations(data || [])).catch(() => { });
-      })
-      .catch((err) => {
-        console.warn('Backend live synthesis notice: using local fallback analyzer engine.', err.message);
-      });
+
+        // Synchronize office agent cards & workstation completions directly from stream state
+        const doneSet = new Set();
+        const nextOutputs = {};
+        setAgents((prev) =>
+          prev.map((a) => {
+            const wsMeta = nextStream.workstationScores[a.id];
+            if (wsMeta?.done) doneSet.add(a.id);
+            const activeAgentGroup = Object.values(nextStream.agentGroups).find((g) => g.workstationIds.includes(a.id));
+            if (activeAgentGroup?.evidence?.summary) {
+              nextOutputs[a.id] = activeAgentGroup.evidence.summary;
+            }
+            return {
+              ...a,
+              working: Boolean(wsMeta?.working),
+              done: Boolean(wsMeta?.done),
+              score: typeof wsMeta?.score === 'number' ? wsMeta.score : a.score,
+              pos: wsMeta?.working ? { ...a.desk } : a.pos,
+            };
+          })
+        );
+        if (doneSet.size > 0) setCompleted(doneSet);
+        if (Object.keys(nextOutputs).length > 0) {
+          setOutputs((prev) => ({ ...prev, ...nextOutputs }));
+        }
+      },
+      onDisconnect: (reason) => {
+        wsAbortRef.current = null;
+        if (!requestTrackerRef.current.isCurrent(reqId) || streamStateRef.current.cancelled) return;
+        const next = markStreamDisconnected(streamStateRef.current, reason);
+        streamStateRef.current = next;
+        setStreamState(next);
+        setBackendStatus('failed');
+        setPlaying(false);
+        setStageStatusLabel('Stream Disconnected Before Completion');
+        addLog(reason, 'var(--brick)');
+      },
+      onTimeout: (reason) => {
+        wsAbortRef.current = null;
+        if (!requestTrackerRef.current.isCurrent(reqId) || streamStateRef.current.cancelled) return;
+        const next = markStreamTimedOut(streamStateRef.current, reason);
+        streamStateRef.current = next;
+        setStreamState(next);
+        setBackendStatus('failed');
+        setPlaying(false);
+        setStageStatusLabel('Live Investigation Timed Out');
+        addLog(reason, 'var(--red)');
+      },
+      onError: () => {
+        wsAbortRef.current = null;
+        if (!requestTrackerRef.current.isCurrent(reqId) || streamStateRef.current.cancelled) return;
+        if (streamStateRef.current.lastSeq === 0) {
+          addLog('WebSocket unavailable before start — falling back to REST /api/investigate.', 'var(--muted)');
+          runRestFallback();
+        } else {
+          const next = markStreamDisconnected(streamStateRef.current, 'WebSocket connection dropped mid-investigation.');
+          streamStateRef.current = next;
+          setStreamState(next);
+          setBackendStatus('failed');
+          setPlaying(false);
+        }
+      },
+    });
+
+    if (abortWs) {
+      wsAbortRef.current = abortWs;
+    } else {
+      runRestFallback();
+    }
+  };
+
+  const handleCancelInvestigation = () => {
+    requestTrackerRef.current.invalidate();
+    wsAbortRef.current?.();
+    wsAbortRef.current = null;
+    const cancelled = cancelStreamState(streamStateRef.current);
+    streamStateRef.current = cancelled;
+    setStreamState(cancelled);
+    setBackendStatus('cancelled');
+    setPlaying(false);
+    setPhase('IDLE');
+    setAgents((prev) => prev.map((a) => ({ ...a, moving: false, working: false })));
+    setStageStatusLabel('Cancelled by Analyst');
+    addLog('Active investigation cancelled; stream halted without overwriting UI.', 'var(--brick)');
   };
 
   const handleReset = () => {
+    requestTrackerRef.current.invalidate();
+    wsAbortRef.current?.();
+    wsAbortRef.current = null;
+    const freshStream = createInitialStreamState(0);
+    streamStateRef.current = freshStream;
+    setStreamState(freshStream);
+    reportRef.current = null;
+    setCurrentReport(null);
+    setBackendStatus('idle');
+    setVerdict('safe');
     setPhase('IDLE');
     setActiveIdx(0);
     setProgress(0);
@@ -621,9 +989,7 @@ export default function App() {
     setFile({ visible: false, pos: { x: 480, y: 282 } });
     setStageStatusLabel('Awaiting URL');
     setLogs([]);
-    setNarration(
-      'Enter a URL above and click <strong>Analyze URL</strong>. AMACTI Manager will brief all 8 specialist agents, who gather at the central desk, perform sequential file handoffs, and return findings.'
-    );
+    setNarration(IDLE_NARRATION);
   };
 
   const handleStepNext = () => {
@@ -725,7 +1091,7 @@ export default function App() {
                 ? 'tactile-pill-active'
                 : 'tactile-pill'
                 }`}
-              title="Adversarial Debate Verification Tribunal"
+              title="Adversarial Debate View (Simulated Template / Optional LLM)"
             >
               ⚖️ Security Debate Court
             </button>
@@ -736,7 +1102,7 @@ export default function App() {
                 ? 'tactile-pill-active'
                 : 'tactile-pill'
                 }`}
-              title="Episodic Threat Memory & Knowledge Graph"
+              title="Episodic Threat Graph View (Neo4j Inactive Unless Configured)"
             >
               🧠 Episodic Memory
             </button>
@@ -747,7 +1113,7 @@ export default function App() {
                 ? 'tactile-pill-active'
                 : 'tactile-pill'
                 }`}
-              title="Headless Webpage DOM Form & Brand Inspection"
+              title="Visual Capture & DOM Evidence Inspector"
             >
               👁️ Visual Webpage
             </button>
@@ -758,7 +1124,7 @@ export default function App() {
                 ? 'tactile-pill-active'
                 : 'tactile-pill'
                 }`}
-              title="Model Gateway & Evaluation (Gemini + Local Ollama Llama 3.1:8b)"
+              title="Model Gateway & Synthetic Regression Panel (Optional Enrichment)"
             >
               ⚡ Model Gateway
               <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse ml-0.5" />
@@ -846,33 +1212,94 @@ export default function App() {
                 <span className="text-base sm:text-lg">↺</span>
                 <span>Reset</span>
               </button>
+
+              {backendStatus === 'pending' && (
+                <button
+                  type="button"
+                  onClick={handleCancelInvestigation}
+                  className="hero-action-btn h-[52px] px-5 bg-[var(--red)] hover:opacity-90 text-white text-sm sm:text-base font-black flex items-center gap-2"
+                  title="Cancel active investigation"
+                >
+                  <span>✕ Cancel</span>
+                </button>
+              )}
             </div>
           </form>
 
           {/* Quick Samples Row Aligned Cleanly Under Input */}
-          <div className="flex items-center gap-2 flex-wrap text-xs pt-0.5">
-            <span className="font-black text-[11px] text-[var(--muted)] uppercase tracking-wider">
-              Quick Samples:
-            </span>
-            {sampleURLs.map((s, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => {
-                  setUrlInput(s.url);
-                  handleAnalyzeURL(s.url);
-                }}
-                className="text-xs font-extrabold px-3 py-1 rounded-full bg-[var(--cream-dark)] hover:bg-[#DDD2B8] text-ink border border-ink/40 transition-all shadow-[1px_1px_0_var(--ink)] active:translate-x-0.5 active:translate-y-0.5"
-              >
-                {s.label}
-              </button>
-            ))}
+          <div className="flex items-center justify-between gap-2 flex-wrap text-xs pt-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-black text-[11px] text-[var(--muted)] uppercase tracking-wider">
+                Synthetic Demo Examples:
+              </span>
+              {sampleURLs.map((s, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    setUrlInput(s.url);
+                    handleAnalyzeURL(s.url);
+                  }}
+                  className="text-xs font-extrabold px-3 py-1 rounded-full bg-[var(--cream-dark)] hover:bg-[#DDD2B8] text-ink border border-ink/40 transition-all shadow-[1px_1px_0_var(--ink)] active:translate-x-0.5 active:translate-y-0.5"
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDemoMode((m) => !m)}
+              className={`text-[11px] font-black px-3 py-1 rounded-full border border-ink transition-all shadow-[1px_1px_0_var(--ink)] ${
+                demoMode ? 'bg-[var(--amber)] text-ink' : 'bg-[var(--cream-light)] text-[var(--muted)]'
+              }`}
+              title="Toggle synthetic simulated fallback data for demos vs evidence-only live reports"
+            >
+              {demoMode ? 'Demo Mode: ON (Simulated)' : 'Demo Mode: OFF (Live Evidence)'}
+            </button>
           </div>
         </div>
       </header>
 
       {/* Main Container */}
       <main className="container-max pt-4 space-y-4 flex-1">
+        {authRequired && (
+          <div className="panel-card p-3.5 border-2 border-[var(--red)] bg-[#FFF8E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-ink">
+              <strong className="uppercase text-[var(--red)] mr-1.5">
+                Authentication Required:
+              </strong>
+              <span>
+                {authErrorMsg || 'Paste your session Bearer token on the right and click Sign In to run URL investigations and Model Gateway controls.'}
+              </span>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = tokenInput.trim();
+                setAuthToken(cleaned);
+                if (cleaned) {
+                  setAuthRequired(false);
+                  setAuthErrorMsg('');
+                  refreshDashboardData();
+                }
+              }}
+              className="flex items-center gap-2 shrink-0"
+            >
+              <input
+                type="password"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                placeholder="Paste AMACTI_ADMIN_TOKEN or API token..."
+                className="w-64 px-3 py-1.5 bg-[var(--cream-light)] text-ink font-mono text-xs rounded-lg border-2 border-ink focus:outline-none"
+              />
+              <button type="submit" className="btn btn-primary text-xs py-1.5 px-3">
+                Sign In
+              </button>
+            </form>
+          </div>
+        )}
+
         {/* Controls Bar */}
         <div className="panel-card p-3 flex flex-wrap items-center justify-between gap-3">
           {/* Left: Playback & Speed */}
@@ -942,7 +1369,7 @@ export default function App() {
               title="Click to inspect Model Gateway routing & evaluations"
             >
               <Cpu className="w-3.5 h-3.5 text-[var(--brick)]" />
-              <span>Gateway: {gatewayMetrics?.current_mode ? gatewayMetrics.current_mode.toUpperCase() : 'AUTO'}</span>
+              <span>Gateway: {(gatewayMetrics?.mode || gatewayMetrics?.current_mode || 'auto').toUpperCase()}</span>
             </button>
           </div>
         </div>
@@ -1060,40 +1487,68 @@ export default function App() {
                     }`
                   }}
                 >
-                  {/* Top Bar: Action Status & Mode */}
-                  <div className="flex items-center justify-between pb-2 border-b border-ink/15 mb-2.5">
+                  {/* Top Bar: Simulated Animation Status vs Live Investigation Status */}
+                  <div className="flex items-center justify-between pb-2 border-b border-ink/15 mb-2.5 flex-wrap gap-1.5">
                     <span className="text-[10px] font-black uppercase tracking-wider text-[var(--muted)] flex items-center gap-1.5">
                       <Activity className="w-3.5 h-3.5 text-[var(--teal)]" />
-                      CURRENT ACTION / NARRATION & VERDICT
+                      SIMULATED UI VS. LIVE STATUS
                     </span>
-                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[var(--cream-dark)] border border-ink text-ink font-mono">
-                      {phase === 'IDLE' ? 'STANDBY' : phase === 'DASHBOARD_READY' ? 'RELAY COMPLETE' : `RELAY ${completed.size}/8`}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-[var(--cream-dark)] border border-ink text-ink font-mono">
+                        SIM ANIMATION: {phase === 'IDLE' ? 'STANDBY' : phase === 'DASHBOARD_READY' ? 'DONE' : `${completed.size}/8`}
+                      </span>
+                      <span
+                        className={`text-[9px] font-black px-2 py-0.5 rounded-full border border-ink font-mono ${
+                          backendStatus === 'complete'
+                            ? 'bg-[var(--teal)] text-[var(--cream)]'
+                            : backendStatus === 'pending'
+                            ? 'bg-[var(--amber)] text-ink animate-pulse'
+                            : backendStatus === 'failed'
+                            ? 'bg-[var(--red)] text-white'
+                            : 'bg-[var(--cream)] text-[var(--muted)]'
+                        }`}
+                      >
+                        LIVE API: {backendStatus.toUpperCase()}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* BIG PROMINENT SUSPECT / NOT SUSPECT HERO BADGE WITH BIG THREAT SCORE */}
+                  {/* BIG PROMINENT VERDICT CALLOUT */}
                   <div
                     className={`p-3 sm:p-3.5 rounded-xl border-2 border-ink shadow-[3px_3px_0_var(--ink)] mb-3 flex items-center justify-between gap-3 ${
-                      verdict === 'malicious'
+                      backendStatus === 'pending'
+                        ? 'bg-[#EEF5FA]'
+                        : verdict === 'malicious'
                         ? 'bg-[#FFEBE8]'
                         : verdict === 'suspicious'
                         ? 'bg-[#FFF8E6]'
+                        : verdict === 'insufficient_evidence' || backendStatus === 'failed'
+                        ? 'bg-[#F0EFEA]'
                         : 'bg-[#EBF7F5]'
                     }`}
                   >
-                    {/* Left: Suspect / Not Suspect Badge & Target Info */}
+                    {/* Left: Verdict Badge & Target Info */}
                     <div className="flex flex-col gap-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
                           className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-black border-2 border-ink shadow-[2px_2px_0_var(--ink)] uppercase tracking-wide flex items-center gap-1.5 ${
-                            verdict === 'malicious'
+                            backendStatus === 'pending'
+                              ? 'bg-[var(--navy)] text-white'
+                              : verdict === 'malicious'
                               ? 'bg-[var(--red)] text-white animate-pulse'
                               : verdict === 'suspicious'
                               ? 'bg-[var(--amber)] text-ink'
+                              : verdict === 'insufficient_evidence' || backendStatus === 'failed'
+                              ? 'bg-[var(--muted)] text-white'
                               : 'bg-[var(--green)] text-white'
                           }`}
                         >
-                          {verdict === 'malicious' ? (
+                          {backendStatus === 'pending' ? (
+                            <>
+                              <span className="text-sm">⏳</span>
+                              <span>LIVE INVESTIGATION RUNNING</span>
+                            </>
+                          ) : verdict === 'malicious' ? (
                             <>
                               <span className="text-sm">⛔</span>
                               <span>SUSPECT: MALICIOUS</span>
@@ -1102,6 +1557,26 @@ export default function App() {
                             <>
                               <span className="text-sm">⚠️</span>
                               <span>SUSPECT: SUSPICIOUS</span>
+                            </>
+                          ) : verdict === 'insufficient_evidence' || backendStatus === 'failed' ? (
+                            (currentReport?.evidence_quality?.site_presence === 'DOMAIN_NOT_PRESENT' ||
+                              currentReport?.decision_matrix?.site_presence === 'DOMAIN_NOT_PRESENT' ||
+                              currentReport?.decision_matrix?.dns_resolvable === false) ? (
+                              <>
+                                <span className="text-sm">🚫</span>
+                                <span>URL / DOMAIN NOT PRESENT</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-sm">❓</span>
+                                <span>INSUFFICIENT EVIDENCE</span>
+                              </>
+                            )
+                          ) : (currentReport?.evidence_quality?.site_presence === 'PLACEHOLDER_COMING_SOON' ||
+                            currentReport?.decision_matrix?.site_presence === 'PLACEHOLDER_COMING_SOON') ? (
+                            <>
+                              <span className="text-sm">🚧</span>
+                              <span>COMING SOON / PLACEHOLDER (NOT LIVE)</span>
                             </>
                           ) : (
                             <>
@@ -1112,10 +1587,23 @@ export default function App() {
                         </span>
 
                         <span className="text-[10px] sm:text-[11px] font-extrabold text-ink uppercase tracking-tight px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30">
-                          {verdict === 'malicious'
+                          {backendStatus === 'pending'
+                            ? streamState.isProvisionalScore
+                              ? 'Provisional Score (Streaming)'
+                              : 'Waiting for Live Sensors'
+                            : verdict === 'malicious'
                             ? 'High Threat Footprint'
                             : verdict === 'suspicious'
                             ? 'Elevated Risk Factors'
+                            : verdict === 'insufficient_evidence' || backendStatus === 'failed'
+                            ? ((currentReport?.evidence_quality?.site_presence === 'DOMAIN_NOT_PRESENT' ||
+                                currentReport?.decision_matrix?.site_presence === 'DOMAIN_NOT_PRESENT' ||
+                                currentReport?.decision_matrix?.dns_resolvable === false)
+                                ? 'No DNS Record — Domain Does Not Exist'
+                                : 'Required Signals Missing')
+                            : (currentReport?.evidence_quality?.site_presence === 'PLACEHOLDER_COMING_SOON' ||
+                                currentReport?.decision_matrix?.site_presence === 'PLACEHOLDER_COMING_SOON')
+                            ? 'Under Construction / No Live Site'
                             : 'Verified Legitimate'}
                         </span>
                       </div>
@@ -1125,22 +1613,24 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Right: BIG NUMERICAL THREAT SCORE CALLOUT */}
+                    {/* Right: Score Callout */}
                     <div className="flex flex-col items-end shrink-0 pl-3 sm:pl-4 border-l-2 border-ink/20">
                       <span className="text-[9px] font-black uppercase tracking-wider text-[var(--muted)]">
-                        Threat Score
+                        {streamState.isProvisionalScore ? 'Provisional' : backendStatus === 'pending' ? 'Pending' : 'Final Score'}
                       </span>
                       <div className="flex items-baseline gap-1">
                         <span
                           className={`text-3xl sm:text-4xl font-black tracking-tight ${
-                            threatScore >= 70
+                            backendStatus === 'failed'
+                              ? 'text-[var(--muted)]'
+                              : threatScore >= 70
                               ? 'text-[var(--red)]'
                               : threatScore >= 40
                               ? 'text-[var(--brick)]'
                               : 'text-[var(--green)]'
                           }`}
                         >
-                          {threatScore}
+                          {backendStatus === 'failed' ? '—' : threatScore}
                         </span>
                         <span className="text-xs font-black text-[var(--muted)]">/100</span>
                       </div>
@@ -1152,8 +1642,9 @@ export default function App() {
                     <p
                       style={{ color: '#232024' }}
                       className="m-0 text-xs sm:text-sm font-bold leading-relaxed text-ink"
-                      dangerouslySetInnerHTML={{ __html: narration }}
-                    />
+                    >
+                      {narration}
+                    </p>
                   </div>
                 </div>
 
@@ -1187,6 +1678,9 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              {/* Real-time Backend Execution Stream (Grouped by Agent + Provisional/Final Score + Persistence Error) */}
+              <LiveStreamPanel streamState={streamState} />
             </motion.div>
           )}
 
@@ -1225,6 +1719,9 @@ export default function App() {
                 }}
                 onExportStix={() => setIsStixModalOpen(true)}
                 investigationData={currentReport}
+                demoMode={Boolean(currentReport?.demo_mode || demoMode)}
+                backendStatus={backendStatus}
+                persistenceError={streamState.persistenceError}
               />
             </motion.div>
           )}
@@ -1242,6 +1739,8 @@ export default function App() {
                 consensusVerdict={currentReport?.debate_consensus || (verdict === 'malicious' ? 'CONFIRMED MALICIOUS PHISHING' : verdict === 'suspicious' ? 'SUSPICIOUS / GHOST DOMAIN' : 'CONFIRMED BENIGN')}
                 targetUrl={activeUrl || urlInput}
                 threatScore={threatScore}
+                demoMode={Boolean(currentReport?.demo_mode || demoMode)}
+                debateProvenance={currentReport?.provenance_summary?.debate_verification || null}
               />
             </motion.div>
           )}
@@ -1257,6 +1756,7 @@ export default function App() {
               <MemoryGraphViewer
                 threatGraph={currentReport?.threat_graph || null}
                 targetUrl={activeUrl || urlInput}
+                demoMode={Boolean(currentReport?.demo_mode || demoMode)}
               />
             </motion.div>
           )}
@@ -1274,6 +1774,8 @@ export default function App() {
                 targetUrl={activeUrl || urlInput}
                 screenshotDataUri={currentReport?.screenshot_data_uri || null}
                 domData={currentReport?.dom_data || null}
+                browserStreamState={streamState.browserCapture}
+                demoMode={Boolean(currentReport?.demo_mode)}
                 isAnalyzing={playing && phase !== 'DASHBOARD_READY'}
               />
             </motion.div>
@@ -1290,7 +1792,9 @@ export default function App() {
               <ModelGatewayPanel
                 onSwitchMode={(newMode) => {
                   addLog(`Model Gateway switched to mode: ${newMode.toUpperCase()}`, 'var(--navy)');
+                  getGatewayMetrics().then(setGatewayMetrics).catch(() => { });
                 }}
+                onAuthUpdated={refreshDashboardData}
               />
             </motion.div>
           )}
@@ -1303,17 +1807,21 @@ export default function App() {
         onClose={() => setIsHistoryOpen(false)}
         investigations={investigations}
         onSelectInvestigation={async (id) => {
+          const { id: reqId, signal } = requestTrackerRef.current.begin();
           try {
-            const full = await getInvestigationById(id);
+            const full = await getInvestigationById(id, { signal });
+            if (!requestTrackerRef.current.isCurrent(reqId) || !full) return;
+            reportRef.current = full;
             setCurrentReport(full);
+            setBackendStatus('complete');
             setActiveUrl(full.target_url);
             setUrlInput(full.target_url);
             setThreatScore(full.risk_score || 0);
-            setVerdict(full.overall_verdict?.toLowerCase() || 'safe');
+            setVerdict(normalizeReportVerdict(full.overall_verdict));
             setView('report');
             setIsHistoryOpen(false);
           } catch (e) {
-            console.error(e);
+            if (e?.name !== 'AbortError') console.error(e);
           }
         }}
       />
