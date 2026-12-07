@@ -455,9 +455,11 @@ export default function App() {
     setProgress(1);
     setFile((prev) => ({ ...prev, visible: false }));
     const rep = reportRef.current || currentReport;
-    if (rep || backendDoneRef.current) {
+    if (rep) {
       const effVerdict = normalizeReportVerdict(rep.overall_verdict);
       const effScore = typeof rep.risk_score === 'number' ? rep.risk_score : threatScore;
+      setVerdict(effVerdict);
+      setThreatScore(effScore);
       const repPresence = rep.evidence_quality?.site_presence || rep.decision_matrix?.site_presence || null;
       const isMissingDomain = repPresence === 'DOMAIN_NOT_PRESENT' || (effVerdict === 'insufficient_evidence' && rep.decision_matrix?.dns_resolvable === false);
       const isPlaceholder = repPresence === 'PLACEHOLDER_COMING_SOON';
@@ -738,11 +740,11 @@ export default function App() {
         : isPlaceholder
         ? '🚧 COMING SOON / PLACEHOLDER'
         : '✅ CLEAN';
-    setVerdict(cleanV);
-    if (typeof rep.risk_score === 'number') {
-      setThreatScore(rep.risk_score);
-    }
     if (!animStillRunning) {
+      setVerdict(cleanV);
+      if (typeof rep.risk_score === 'number') {
+        setThreatScore(rep.risk_score);
+      }
       setStageStatusLabel(
         persistenceFailed
           ? `Analysis Complete (Save Failed) — ${vLabel}`
@@ -953,16 +955,8 @@ export default function App() {
         }
 
         if (evt?.event_type === 'score_updated') {
-          if (typeof nextStream.provisionalScore === 'number') {
-            setThreatScore(nextStream.provisionalScore);
-          }
           if (nextStream.isProvisionalScore) {
-            setStageStatusLabel(`Provisional Score: ${nextStream.provisionalScore}/100 (Awaiting Remaining Agents)`);
-            setNarration(
-              <>
-                <strong>Provisional Score ({nextStream.provisionalScore}/100):</strong> Wave-1 sensor evidence scored while downstream checks complete.
-              </>
-            );
+            setStageStatusLabel('Agents & Office Relay In Progress…');
           }
         }
 
@@ -1619,10 +1613,17 @@ export default function App() {
                   </div>
 
                   {/* BIG PROMINENT VERDICT CALLOUT */}
+                  {(() => {
+                    const isAnimatingOffice = playing && phase !== 'IDLE' && phase !== 'DASHBOARD_READY';
+                    const isWaitingOrAnimating = backendStatus === 'pending' || isAnimatingOffice;
+                    const isIdleClean = backendStatus === 'idle' && !currentReport && !isAnimatingOffice;
+                    return (
                   <div
                     className={`p-3 sm:p-3.5 rounded-xl border-2 border-ink shadow-[3px_3px_0_var(--ink)] mb-3 flex items-center justify-between gap-3 ${
-                      backendStatus === 'pending'
+                      isWaitingOrAnimating
                         ? 'bg-[#EEF5FA]'
+                        : isIdleClean
+                        ? 'bg-[#F0EFEA]'
                         : verdict === 'malicious'
                         ? 'bg-[#FFEBE8]'
                         : verdict === 'suspicious'
@@ -1637,8 +1638,10 @@ export default function App() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
                           className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-black border-2 border-ink shadow-[2px_2px_0_var(--ink)] uppercase tracking-wide flex items-center gap-1.5 ${
-                            backendStatus === 'pending'
+                            isWaitingOrAnimating
                               ? 'bg-[var(--navy)] text-white'
+                              : isIdleClean
+                              ? 'bg-[var(--muted)] text-white'
                               : verdict === 'malicious'
                               ? 'bg-[var(--red)] text-white animate-pulse'
                               : verdict === 'suspicious'
@@ -1648,10 +1651,15 @@ export default function App() {
                               : 'bg-[var(--green)] text-white'
                           }`}
                         >
-                          {backendStatus === 'pending' ? (
+                          {isWaitingOrAnimating ? (
                             <>
                               <span className="text-sm">⏳</span>
-                              <span>LIVE INVESTIGATION RUNNING</span>
+                              <span>INVESTIGATION &amp; RELAY RUNNING</span>
+                            </>
+                          ) : isIdleClean ? (
+                            <>
+                              <span className="text-sm">⏸️</span>
+                              <span>READY TO ANALYZE</span>
                             </>
                           ) : verdict === 'malicious' ? (
                             <>
@@ -1692,10 +1700,10 @@ export default function App() {
                         </span>
 
                         <span className="text-[10px] sm:text-[11px] font-extrabold text-ink uppercase tracking-tight px-2 py-0.5 rounded bg-[var(--cream)] border border-ink/30">
-                          {backendStatus === 'pending'
-                            ? streamState.isProvisionalScore
-                              ? 'Provisional Score (Streaming)'
-                              : 'Waiting for Live Sensors'
+                          {isWaitingOrAnimating
+                            ? 'Final Verdict After Animation'
+                            : isIdleClean
+                            ? 'Submit a URL Above'
                             : verdict === 'malicious'
                             ? 'High Threat Footprint'
                             : verdict === 'suspicious'
@@ -1721,12 +1729,12 @@ export default function App() {
                     {/* Right: Score Callout */}
                     <div className="flex flex-col items-end shrink-0 pl-3 sm:pl-4 border-l-2 border-ink/20">
                       <span className="text-[9px] font-black uppercase tracking-wider text-[var(--muted)]">
-                        {streamState.isProvisionalScore ? 'Provisional' : backendStatus === 'pending' ? 'Pending' : 'Final Score'}
+                        {isWaitingOrAnimating ? 'Pending' : isIdleClean ? 'Score' : 'Final Score'}
                       </span>
                       <div className="flex items-baseline gap-1">
                         <span
                           className={`text-3xl sm:text-4xl font-black tracking-tight ${
-                            backendStatus === 'failed'
+                            isWaitingOrAnimating || isIdleClean || backendStatus === 'failed'
                               ? 'text-[var(--muted)]'
                               : threatScore >= 70
                               ? 'text-[var(--red)]'
@@ -1735,12 +1743,14 @@ export default function App() {
                               : 'text-[var(--green)]'
                           }`}
                         >
-                          {backendStatus === 'failed' ? '—' : threatScore}
+                          {isWaitingOrAnimating || isIdleClean || backendStatus === 'failed' ? '—' : threatScore}
                         </span>
                         <span className="text-xs font-black text-[var(--muted)]">/100</span>
                       </div>
                     </div>
                   </div>
+                    );
+                  })()}
 
                   {/* Narration Explanation Text */}
                   <div className="bg-[var(--cream)] p-2.5 rounded-lg border border-ink/20">
