@@ -784,15 +784,15 @@ def test_final_acceptance_demo_end_to_end(monkeypatch):
     orig_rep_analyze = orchestrator.reputation_agent.analyze
 
     async def _slow_url(u, d, ctx):
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.10)
         return await orig_url_analyze(u, d, ctx)
 
     async def _slow_dom(u, d, ctx):
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.10)
         return await orig_dom_analyze(u, d, ctx)
 
     async def _timeout_rep(u, d, ctx):
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.6)
         return await orig_rep_analyze(u, d, ctx)
 
     orig_orch_run = orchestrator.run
@@ -802,7 +802,7 @@ def test_final_acceptance_demo_end_to_end(monkeypatch):
             req,
             status_callback=status_callback,
             max_concurrent_workers=4,
-            tool_timeout_seconds=0.25,
+            tool_timeout_seconds=0.35,
             investigation_timeout_seconds=10.0,
             replay_frame={
                 "source_ref": "replay:acceptance_demo#frame1",
@@ -880,7 +880,7 @@ def test_final_acceptance_demo_end_to_end(monkeypatch):
                 req,
                 status_callback=status_callback,
                 max_concurrent_workers=4,
-                tool_timeout_seconds=0.25,
+                tool_timeout_seconds=0.35,
                 investigation_timeout_seconds=10.0,
             )
 
