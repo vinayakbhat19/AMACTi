@@ -18,6 +18,7 @@ class InvestigationRequest(BaseModel):
     demo_mode: bool = Field(default=False, description="When true, allow clearly labeled synthetic demo outputs")
     fixture_source: Optional[str] = Field(default=None, description="Identifier of fixture dataset/file if running from a fixture")
     replay_source: Optional[str] = Field(default=None, description="Identifier of replay archive/trace if replaying prerecorded evidence")
+    replay_case_id: Optional[str] = Field(default=None, description="Optional vetted offline replay case ID from offline_replay_eval_v1.json")
 
 class AgentSummary(BaseModel):
     checked: str = ""
@@ -165,8 +166,15 @@ class GatewaySynthesisSummary(BaseModel):
     actual_provider: str = "none"
     model_used: str = "Unavailable"
     status: Literal["completed", "degraded", "unavailable"] = "unavailable"
+    dispatched: bool = False
+    response_status: Optional[str] = None
     provenance: ProvenanceLabel = "Unavailable"
     latency_ms: Optional[float] = None
+    ttft_ms: Optional[float] = None
+    ttft_measured: bool = False
+    usage: Optional[Dict[str, Any]] = None
+    cost_usd: Optional[float] = None
+    cost_known: bool = False
     failure_reason: Optional[str] = None
     fallback_outcome: str = "no_provider_succeeded"
     outputs_provided: List[str] = Field(default_factory=list)
@@ -177,9 +185,162 @@ class GatewaySynthesisSummary(BaseModel):
     summary: str = ""
 
 
+ExecutionActivityMode = Literal["live", "replay", "simulated"]
+GuardrailOutcome = Literal["allow", "block", "review"]
+
+
+class AgentExecutionTrace(BaseModel):
+    span_id: str
+    parent_id: str
+    agent_id: str
+    agent_name: str
+    stage: str
+    started_at: str
+    ended_at: Optional[str] = None
+    started_offset_ms: float = 0.0
+    ended_offset_ms: float = 0.0
+    queue_time_ms: float = 0.0
+    duration_ms: float = 0.0
+    status: str = "completed"
+    provenance: ProvenanceLabel = "Unavailable"
+    activity_mode: ExecutionActivityMode = "live"
+    input_evidence_ids: List[str] = Field(default_factory=list)
+    output_evidence_id: Optional[str] = None
+    tool_call_ids: List[str] = Field(default_factory=list)
+
+
+ToolExecutionKind = Literal["local", "external", "replay", "cache", "skip", "block", "timeout"]
+
+
+class ToolCallTrace(BaseModel):
+    tool_call_id: str
+    parent_id: str
+    agent_id: str
+    agent_name: str
+    tool_name: str
+    sanitized_input: Dict[str, Any] = Field(default_factory=dict)
+    policy_decision: str = "allow"
+    execution_kind: ToolExecutionKind = "local"
+    started_at: str
+    ended_at: Optional[str] = None
+    started_offset_ms: float = 0.0
+    ended_offset_ms: float = 0.0
+    duration_ms: float = 0.0
+    attempts: int = 1
+    status: str = "completed"
+    error_category: Optional[str] = None
+    error_summary: Optional[str] = None
+    evidence_produced: Optional[str] = None
+    activity_mode: ExecutionActivityMode = "live"
+
+
+class AgentHandoffTrace(BaseModel):
+    handoff_id: str
+    producer_agent_id: str
+    consumer_agent_id: str
+    stage: str
+    evidence_ids: List[str] = Field(default_factory=list)
+    shared_state_keys: List[str] = Field(default_factory=list)
+    used_by_downstream: bool = True
+    usage_note: str = ""
+    timestamp: str
+
+
+class GuardrailDecisionTrace(BaseModel):
+    guardrail_id: str
+    parent_id: str
+    agent_id: str
+    policy_name: str
+    policy_version: str
+    requested_action: str
+    outcome: GuardrailOutcome
+    reason_code: str
+    dispatched: bool
+    sanitized_target: Optional[str] = None
+    timestamp: str
+
+
+class ScoringTrace(BaseModel):
+    span_id: str
+    parent_id: str
+    scorer_version: str = "SCORE_MATRIX_V1"
+    scorer_type: str = "deterministic_weighted_rules"
+    evidence_used: List[str] = Field(default_factory=list)
+    contributions: List[ScoreContribution] = Field(default_factory=list)
+    evidence_sufficiency: Dict[str, Any] = Field(default_factory=dict)
+    final_verdict: str = "INSUFFICIENT_EVIDENCE"
+    final_score: int = 0
+    risk_tier: str = "INSUFFICIENT"
+    duration_ms: float = 0.0
+    started_offset_ms: float = 0.0
+    ended_offset_ms: float = 0.0
+
+
+class ModelAdvisoryTrace(BaseModel):
+    span_id: str
+    parent_id: str
+    selected_provider: str = "gemini"
+    actual_provider: str = "none"
+    model_id: str = "Unavailable"
+    status: str = "unavailable"
+    dispatched: bool = False
+    response_status: Optional[str] = None
+    fallback_outcome: str = "no_provider_succeeded"
+    failure_reason: Optional[str] = None
+    latency_ms: Optional[float] = None
+    ttft_ms: Optional[float] = None
+    ttft_measured: bool = False
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
+    cost_known: bool = False
+    affects_verdict: bool = False
+    advisory_verdict: Optional[str] = None
+    advisory_risk_score: Optional[int] = None
+    started_offset_ms: float = 0.0
+    ended_offset_ms: float = 0.0
+
+
+class PersistenceTrace(BaseModel):
+    report_saved: Optional[bool] = None
+    trace_saved: Optional[bool] = None
+    partial_state_saved: bool = False
+    error: Optional[str] = None
+    saved_at: Optional[str] = None
+
+
+class InvestigationTrace(BaseModel):
+    trace_version: str = "1.0"
+    investigation_id: str
+    correlation_id: str
+    owner_id: Optional[str] = None
+    activity_mode: ExecutionActivityMode = "live"
+    replay_source: Optional[str] = None
+    replay_case_id: Optional[str] = None
+    fixture_source: Optional[str] = None
+    sanitized_target_url: str
+    domain: str
+    started_at: str
+    ended_at: Optional[str] = None
+    elapsed_ms: float = 0.0
+    overall_verdict: str = "INSUFFICIENT_EVIDENCE"
+    risk_score: int = 0
+    risk_tier: str = "INSUFFICIENT"
+    evidence_sufficiency: Dict[str, Any] = Field(default_factory=dict)
+    agent_executions: List[AgentExecutionTrace] = Field(default_factory=list)
+    tool_calls: List[ToolCallTrace] = Field(default_factory=list)
+    handoffs: List[AgentHandoffTrace] = Field(default_factory=list)
+    guardrails: List[GuardrailDecisionTrace] = Field(default_factory=list)
+    scoring: Optional[ScoringTrace] = None
+    model_advisory: Optional[ModelAdvisoryTrace] = None
+    persistence: PersistenceTrace = Field(default_factory=PersistenceTrace)
+
+
 class InvestigationReport(BaseModel):
     id: str
     owner_id: Optional[str] = None
+    correlation_id: Optional[str] = None
     target_url: str
     domain: str
     created_at: str
@@ -209,6 +370,7 @@ class InvestigationReport(BaseModel):
     dom_data: Optional[Dict[str, Any]] = None
     gateway_summary: Optional[GatewaySynthesisSummary] = None
     telemetry: Optional[Dict[str, Any]] = None
+    trace: Optional[InvestigationTrace] = None
 
 class AnalystFeedbackCreate(BaseModel):
     investigation_id: str

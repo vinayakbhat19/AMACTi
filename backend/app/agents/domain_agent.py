@@ -143,14 +143,32 @@ class DomainIntelAgent(BaseAgent):
         return None
 
     async def analyze(self, target_url: str, domain: str, context: Dict[str, Any]) -> AgentEvidence:
+        import time as _time
+        trace_collector = context.get("_trace_collector")
+        inv_id = context.get("investigation_id")
+        ev_id = f"ev:{inv_id}:{self.agent_id}" if inv_id else f"ev:{self.agent_id}"
         findings: List[str] = []
         risk_points = 0.0
 
         # Check brand typosquatting / impersonation
+        sq_t0 = _time.perf_counter()
         is_squatting, brand_name, squat_type, squat_risk = self._detect_brand_squatting(domain)
         if is_squatting:
             findings.append(f"Target is impersonating {brand_name} via {squat_type}.")
             risk_points += squat_risk
+        if trace_collector is not None:
+            trace_collector.record_tool_call(
+                agent_id=self.agent_id,
+                agent_name=self.agent_name,
+                tool_name="typosquat_levenshtein",
+                sanitized_input={"domain": domain},
+                policy_decision="allow",
+                execution_kind="local",
+                duration_ms=round((_time.perf_counter() - sq_t0) * 1000, 2),
+                attempts=1,
+                status="completed",
+                evidence_produced=ev_id,
+            )
 
         # Simulate or query WHOIS details
         # For known benign top domains
@@ -161,14 +179,35 @@ class DomainIntelAgent(BaseAgent):
         ])
 
         demo_mode = bool(context.get("demo_mode", False))
+        replay_dns = context.get("_replay_dns_snapshot")
 
         # Check if domain resolves in DNS
         import socket
+        dns_t0 = _time.perf_counter()
         dns_failed = False
-        try:
-            socket.getaddrinfo(clean_domain.split(':')[0], None, proto=socket.IPPROTO_TCP)
-        except Exception:
-            dns_failed = True
+        if isinstance(replay_dns, dict):
+            import asyncio as _asyncio
+            await _asyncio.sleep(0.001)
+            dns_failed = not bool(replay_dns.get("resolvable"))
+        else:
+            try:
+                socket.getaddrinfo(clean_domain.split(':')[0], None, proto=socket.IPPROTO_TCP)
+            except Exception:
+                dns_failed = True
+        if trace_collector is not None:
+            trace_collector.record_tool_call(
+                agent_id=self.agent_id,
+                agent_name=self.agent_name,
+                tool_name="dns_delegation_check",
+                sanitized_input={"domain": clean_domain.split(":")[0]},
+                policy_decision="allow",
+                execution_kind="replay" if isinstance(replay_dns, dict) else "external",
+                duration_ms=round((_time.perf_counter() - dns_t0) * 1000, 2),
+                attempts=1,
+                status="failed" if dns_failed else "completed",
+                error_category="dns_nxdomain" if dns_failed else None,
+                evidence_produced=ev_id,
+            )
 
         domain_age_days = None
         registrar = None
@@ -200,7 +239,9 @@ class DomainIntelAgent(BaseAgent):
                     registrar = "Simulated Registrar (Demo)"
                     country = "UNKNOWN"
         else:
-            rdap_info = await self._query_rdap_domain(clean_domain)
+            rdap_t0 = _time.perf_counter()
+            rdap_info = None if isinstance(replay_dns, dict) else await self._query_rdap_domain(clean_domain)
+            rdap_ms = round((_time.perf_counter() - rdap_t0) * 1000, 2)
             if rdap_info and (rdap_info.get("domain_age_days") is not None or rdap_info.get("registrar")):
                 domain_age_days = rdap_info.get("domain_age_days")
                 registrar = rdap_info.get("registrar")
@@ -221,6 +262,21 @@ class DomainIntelAgent(BaseAgent):
             else:
                 findings.append(
                     "WHOIS/RDAP registration lookup unavailable (public RDAP returned no record or live internet tools disabled)."
+                )
+            if trace_collector is not None:
+                trace_collector.record_tool_call(
+                    agent_id=self.agent_id,
+                    agent_name=self.agent_name,
+                    tool_name="rdap_domain_lookup",
+                    sanitized_input={"domain": clean_domain},
+                    policy_decision="allow" if settings.ENABLE_LIVE_INTERNET_TOOLS and not isinstance(replay_dns, dict) else "block",
+                    execution_kind="external" if (settings.ENABLE_LIVE_INTERNET_TOOLS and not isinstance(replay_dns, dict) and whois_provenance == "Observed") else None,
+                    duration_ms=rdap_ms,
+                    attempts=1,
+                    status="completed" if whois_provenance == "Observed" else "unavailable",
+                    error_category=None if whois_provenance == "Observed" else "unconfigured",
+                    error_summary=None if whois_provenance == "Observed" else "RDAP live lookup disabled or returned no record",
+                    evidence_produced=ev_id,
                 )
 
         normalized_risk = min(1.0, max(0.0, risk_points))

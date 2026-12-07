@@ -8,12 +8,13 @@ from backend.app.config import settings
 from backend.app.auth import AuthPrincipal, require_admin_user, require_authenticated_user
 from backend.app.rate_limit import enforce_rate_limit
 from backend.app.models.schemas import (
-    InvestigationRequest, InvestigationReport, AnalystFeedbackCreate,
+    InvestigationRequest, InvestigationReport, InvestigationTrace, AnalystFeedbackCreate,
     AnalystFeedbackResponse, SystemStatusResponse
 )
-from backend.app.models.db_models import InvestigationDB, AnalystFeedbackDB, IndiaCtiDatasetDB
+from backend.app.models.db_models import InvestigationDB, InvestigationTraceDB, AnalystFeedbackDB, IndiaCtiDatasetDB
 from backend.app.orchestrator.graph import orchestrator
-from backend.app.services.retention_service import save_investigation_report
+from backend.app.services.retention_service import save_investigation_report, save_trace_record
+from backend.app.services.trace_service import list_vetted_replay_cases
 
 router = APIRouter(
     dependencies=[
@@ -63,12 +64,27 @@ async def investigate_url(
     db: Session = Depends(get_db),
     principal: AuthPrincipal = Depends(require_authenticated_user),
 ):
+    report = None
     try:
         report = await orchestrator.run(request)
         save_investigation_report(db, report, owner_id=principal.user_id)
         return report
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         db.rollback()
+        if report is not None and getattr(report, "trace", None) is not None:
+            try:
+                save_trace_record(
+                    db,
+                    report.trace,
+                    owner_id=principal.user_id,
+                    report_saved=False,
+                    err=str(e)[:240],
+                )
+            except Exception:
+                db.rollback()
         raise HTTPException(status_code=500, detail=f"Investigation failed: {str(e)}")
 
 @router.get("/investigations", response_model=List[Dict[str, Any]])
@@ -112,6 +128,102 @@ def get_investigation(
     report_data = dict(rec.report_data or {})
     report_data.setdefault("owner_id", rec.owner_id)
     return InvestigationReport(**report_data)
+
+
+@router.get("/investigations/{investigation_id}/trace", response_model=InvestigationTrace)
+def get_investigation_trace(
+    investigation_id: str,
+    db: Session = Depends(get_db),
+    principal: AuthPrincipal = Depends(require_authenticated_user),
+):
+    trace_rec = (
+        db.query(InvestigationTraceDB)
+        .filter(InvestigationTraceDB.investigation_id == investigation_id)
+        .first()
+    )
+    if trace_rec:
+        if principal.role != "admin" and trace_rec.owner_id != principal.user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to access this investigation trace")
+        data = dict(trace_rec.trace_data or {})
+        data.setdefault("owner_id", trace_rec.owner_id)
+        return InvestigationTrace(**data)
+
+    inv_rec = _require_investigation_access(
+        db.query(InvestigationDB).filter(InvestigationDB.id == investigation_id).first(),
+        principal,
+    )
+    embedded_trace = (inv_rec.report_data or {}).get("trace")
+    if not embedded_trace:
+        raise HTTPException(status_code=404, detail="Investigation trace not found")
+    data = dict(embedded_trace)
+    data.setdefault("owner_id", inv_rec.owner_id)
+    return InvestigationTrace(**data)
+
+
+@router.get("/traces", response_model=List[Dict[str, Any]])
+def list_traces(
+    replay_case_id: Optional[str] = None,
+    limit: int = Query(default=20, ge=1, le=30),
+    db: Session = Depends(get_db),
+    principal: AuthPrincipal = Depends(require_authenticated_user),
+):
+    query = db.query(InvestigationTraceDB)
+    if principal.role != "admin":
+        query = query.filter(InvestigationTraceDB.owner_id == principal.user_id)
+    if replay_case_id:
+        query = query.filter(InvestigationTraceDB.replay_case_id == replay_case_id)
+    rows = query.order_by(InvestigationTraceDB.created_at.desc()).limit(limit).all()
+    summaries = []
+    for row in rows:
+        td = row.trace_data or {}
+        eq = td.get("evidence_sufficiency") or {}
+        adv = td.get("model_advisory") or {}
+        summaries.append({
+            "investigation_id": row.investigation_id,
+            "owner_id": row.owner_id,
+            "correlation_id": row.correlation_id,
+            "replay_case_id": row.replay_case_id,
+            "activity_mode": row.activity_mode,
+            "sanitized_target_url": td.get("sanitized_target_url"),
+            "domain": td.get("domain"),
+            "overall_verdict": row.overall_verdict,
+            "risk_score": row.risk_score,
+            "risk_tier": td.get("risk_tier"),
+            "elapsed_ms": td.get("elapsed_ms"),
+            "coverage_ratio": eq.get("coverage_ratio"),
+            "available_count": eq.get("available_count"),
+            "total_signals": eq.get("total_signals"),
+            "agent_count": len(td.get("agent_executions") or []),
+            "tool_count": len(td.get("tool_calls") or []),
+            "guardrail_count": len(td.get("guardrails") or []),
+            "advisory_provider": adv.get("actual_provider"),
+            "advisory_cost_usd": adv.get("cost_usd"),
+            "advisory_cost_known": adv.get("cost_known"),
+            "report_saved": row.report_saved,
+            "trace_saved": row.trace_saved,
+            "persistence_error": row.persistence_error,
+            "created_at": row.created_at.isoformat() + "Z",
+        })
+    return summaries
+
+
+@router.get("/replays/cases", response_model=List[Dict[str, Any]])
+def get_replay_cases(_principal: AuthPrincipal = Depends(require_authenticated_user)):
+    return list_vetted_replay_cases()
+
+
+@router.get("/observability/links")
+def get_observability_links(
+    correlation_id: Optional[str] = None,
+    _principal: AuthPrincipal = Depends(require_authenticated_user),
+):
+    from backend.app.services.telemetry_export import build_observability_links
+    links = build_observability_links(correlation_id)
+    return {
+        "prometheus_enabled": bool(settings.ENABLE_PROMETHEUS_METRICS),
+        "langfuse_enabled": bool(settings.ENABLE_LANGFUSE_EXPORT and settings.LANGFUSE_HOST),
+        **links,
+    }
 
 @router.get("/investigations/{investigation_id}/stix")
 def export_stix_bundle(

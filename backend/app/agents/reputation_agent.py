@@ -46,7 +46,42 @@ class ReputationAgent(BaseAgent):
         ])
 
         demo_mode = bool(context.get("demo_mode", False))
-        vt_data = await self._query_virustotal(target_url)
+        replay_rep = context.get("_replay_reputation_snapshot")
+        trace_collector = context.get("_trace_collector")
+        inv_id = context.get("investigation_id")
+        ev_id = f"ev:{inv_id}:{self.agent_id}" if inv_id else f"ev:{self.agent_id}"
+
+        import time as _time
+        vt_t0 = _time.perf_counter()
+        if isinstance(replay_rep, dict):
+            import asyncio as _asyncio
+            await _asyncio.sleep(0.001)
+            if replay_rep.get("status") == "vt_observed":
+                vt_data = {
+                    "malicious": int(replay_rep.get("malicious_votes", 0)),
+                    "suspicious": int(replay_rep.get("suspicious_votes", 0)),
+                    "harmless": int(replay_rep.get("harmless_votes", 0)),
+                    "undetected": 0,
+                }
+            else:
+                vt_data = None
+        else:
+            vt_data = await self._query_virustotal(target_url)
+        vt_ms = round((_time.perf_counter() - vt_t0) * 1000, 2)
+        if trace_collector is not None:
+            trace_collector.record_tool_call(
+                agent_id=self.agent_id,
+                agent_name=self.agent_name,
+                tool_name="virustotal_url_lookup",
+                sanitized_input={"target_url": target_url, "domain": clean_domain, "mode": "replay_snapshot" if isinstance(replay_rep, dict) else "live_api"},
+                policy_decision="allow" if (vt_data or isinstance(replay_rep, dict) or settings.VIRUSTOTAL_API_KEY) else "block",
+                duration_ms=vt_ms,
+                attempts=1,
+                status="completed" if vt_data else "unavailable",
+                error_category=None if vt_data else "unconfigured",
+                error_summary=None if vt_data else "VirusTotal API key unset or snapshot unavailable",
+                evidence_produced=ev_id,
+            )
 
         if vt_data:
             mal = vt_data.get("malicious", 0)

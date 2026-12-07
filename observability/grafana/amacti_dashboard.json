@@ -1,0 +1,77 @@
+{
+  "title": "AMACTI Investigation & Agent Observability",
+  "uid": "amacti-obs-v1",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Investigation Duration (p50 / p95 ms)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le, activity_mode) (rate(amacti_investigation_duration_ms_bucket[5m])))",
+          "legendFormat": "p50 {{activity_mode}}"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, activity_mode) (rate(amacti_investigation_duration_ms_bucket[5m])))",
+          "legendFormat": "p95 {{activity_mode}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Per-Agent Latency (p95 ms)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, agent_id) (rate(amacti_agent_duration_ms_bucket[5m])))",
+          "legendFormat": "{{agent_id}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Tool Errors & Timeouts",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 7 },
+      "targets": [
+        {
+          "expr": "sum by (tool_name, error_category) (rate(amacti_tool_calls_total{status=~\"failed|timed_out|unavailable\"}[5m]))",
+          "legendFormat": "{{tool_name}} ({{error_category}})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "bargauge",
+      "title": "Guardrail Policy Outcomes",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 7 },
+      "targets": [
+        {
+          "expr": "sum by (policy_name, outcome) (amacti_guardrail_outcomes_total)",
+          "legendFormat": "{{policy_name}}: {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "piechart",
+      "title": "Evidence Sufficiency & Provider Failures",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 7 },
+      "targets": [
+        {
+          "expr": "sum by (sufficiency) (amacti_investigations_total)",
+          "legendFormat": "Sufficiency: {{sufficiency}}"
+        },
+        {
+          "expr": "sum by (provider, status) (amacti_model_advisory_requests_total{status!=\"completed\"})",
+          "legendFormat": "Provider {{provider}}: {{status}}"
+        }
+      ]
+    }
+  ]
+}

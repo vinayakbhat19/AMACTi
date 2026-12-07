@@ -14,6 +14,9 @@ export function createInitialStreamState(runSeq = 0) {
   return {
     runSeq,
     activeInvestigationId: null,
+    correlationId: null,
+    activityMode: null,
+    replayCaseId: null,
     cancelled: false,
     lastSeq: 0,
     status: 'idle', // 'idle' | 'streaming' | 'completed' | 'partial' | 'timed_out' | 'failed' | 'cancelled' | 'disconnected'
@@ -30,6 +33,11 @@ export function createInitialStreamState(runSeq = 0) {
     workstationScores: {},
     agentGroups: {},
     agentOrder: [],
+    guardrails: [],
+    handoffs: [],
+    advisoryTrace: null,
+    scoringTrace: null,
+    persistenceTrace: null,
     timeline: [],
     persistenceError: null,
     streamError: null,
@@ -151,6 +159,9 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
     return {
       ...state,
       activeInvestigationId: rep.id || state.activeInvestigationId,
+      correlationId: rep.correlation_id || rep.trace?.correlation_id || state.correlationId,
+      activityMode: rep.trace?.activity_mode || state.activityMode,
+      replayCaseId: rep.trace?.replay_case_id || state.replayCaseId,
       status: 'completed',
       phase: 'DASHBOARD_READY',
       progress: 100,
@@ -164,6 +175,11 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
       agentAttribution: rep.agent_attribution || state.agentAttribution,
       agentGroups: nextGroups,
       workstationScores: nextWs,
+      guardrails: rep.trace?.guardrails || state.guardrails,
+      handoffs: rep.trace?.handoffs || state.handoffs,
+      advisoryTrace: rep.trace?.model_advisory || state.advisoryTrace,
+      scoringTrace: rep.trace?.scoring || state.scoringTrace,
+      persistenceTrace: rep.trace?.persistence || state.persistenceTrace,
       persistenceError: rawMsg.persistence_failed
         ? (rawMsg.persistence_error || 'Failed to save investigation report to database.')
         : state.persistenceError,
@@ -206,9 +222,17 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
   let nextPhase = state.phase;
   let nextStatus = state.status === 'idle' ? 'streaming' : state.status;
   let nextProgress = typeof evt.progress === 'number' ? evt.progress : state.progress;
+  let nextCorrelationId = evt.correlation_id || state.correlationId;
+  let nextActivityMode = state.activityMode;
+  let nextReplayCaseId = state.replayCaseId;
   let nextGroups = { ...state.agentGroups };
   let nextOrder = [...state.agentOrder];
   let nextWs = { ...state.workstationScores };
+  let nextGuardrails = state.guardrails;
+  let nextHandoffs = state.handoffs;
+  let nextAdvisoryTrace = state.advisoryTrace;
+  let nextScoringTrace = state.scoringTrace;
+  let nextPersistenceTrace = state.persistenceTrace;
   let nextScore = state.provisionalScore;
   let nextIsProvisional = state.isProvisionalScore;
   let nextVerdict = state.provisionalVerdict;
@@ -280,6 +304,11 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
         agentId,
         agentName: evt.agent_name || agentId,
         workstationIds: evt.workstation_ids || WORKSTATION_MAP[agentId] || [],
+        spanId: evt.span_id || null,
+        parentSpanId: evt.parent_span_id || null,
+        stage: evt.stage || null,
+        startedAt: evt.timestamp || null,
+        endedAt: null,
         status: 'pending',
         tools: {},
         toolOrder: [],
@@ -293,6 +322,9 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
     const grp = {
       ...nextGroups[agentId],
       agentName: evt.agent_name || nextGroups[agentId].agentName,
+      spanId: evt.span_id && evt.event_type === 'agent_started' ? evt.span_id : (nextGroups[agentId].spanId || evt.span_id || null),
+      parentSpanId: nextGroups[agentId].parentSpanId || evt.parent_span_id || null,
+      stage: nextGroups[agentId].stage || evt.stage || null,
       events: [...nextGroups[agentId].events, evt],
       tools: { ...nextGroups[agentId].tools },
       toolOrder: [...nextGroups[agentId].toolOrder],
@@ -340,6 +372,7 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
     } else if (evt.event_type === 'agent_completed') {
       grp.status = evt.status || 'completed';
       grp.durationMs = evt.duration_ms ?? grp.durationMs;
+      grp.endedAt = evt.timestamp || grp.endedAt;
       for (const wsId of grp.workstationIds) {
         nextWs[wsId] = {
           ...(nextWs[wsId] || {}),
@@ -355,6 +388,19 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
   if (evt.event_type === 'investigation_started') {
     nextStatus = 'streaming';
     nextPhase = 'CALL_MEETING';
+    if (evt.payload?.activity_mode) nextActivityMode = evt.payload.activity_mode;
+    if (evt.payload?.replay_case_id) nextReplayCaseId = evt.payload.replay_case_id;
+    if (evt.payload?.correlation_id) nextCorrelationId = evt.payload.correlation_id;
+  } else if (evt.event_type === 'guardrail_evaluated' && evt.payload) {
+    nextGuardrails = [...nextGuardrails, evt.payload];
+  } else if (evt.event_type === 'agent_handoff' && evt.payload) {
+    nextHandoffs = [...nextHandoffs, evt.payload];
+  } else if (evt.event_type === 'model_advisory_completed' && evt.payload) {
+    nextAdvisoryTrace = evt.payload;
+  } else if (evt.event_type === 'scorer_completed' && evt.payload) {
+    nextScoringTrace = evt.payload;
+  } else if (evt.event_type === 'trace_persisted' && evt.payload) {
+    nextPersistenceTrace = evt.payload;
   } else if (evt.event_type === 'agent_started' || evt.event_type === 'tool_started') {
     if (nextPhase !== 'DASHBOARD_READY') nextPhase = 'AGENT_WORK';
   } else if (evt.event_type === 'score_updated') {
@@ -394,6 +440,9 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
   return {
     ...state,
     activeInvestigationId: activeId,
+    correlationId: nextCorrelationId,
+    activityMode: nextActivityMode,
+    replayCaseId: nextReplayCaseId,
     lastSeq: nextLastSeq,
     status: nextStatus,
     phase: nextPhase,
@@ -409,6 +458,11 @@ export function applyStreamEvent(state, rawMsg, { currentRunSeq } = {}) {
     workstationScores: nextWs,
     agentGroups: nextGroups,
     agentOrder: nextOrder,
+    guardrails: nextGuardrails,
+    handoffs: nextHandoffs,
+    advisoryTrace: nextAdvisoryTrace,
+    scoringTrace: nextScoringTrace,
+    persistenceTrace: nextPersistenceTrace,
     timeline: nextTimeline,
     persistenceError: nextPersistenceError,
     streamError: nextStreamError,

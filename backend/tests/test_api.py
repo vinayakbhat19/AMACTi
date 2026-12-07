@@ -267,6 +267,7 @@ def test_explicit_migrations_fresh_and_legacy_upgrade(tmp_path):
         "0001_initial_schema",
         "0002_india_cti_metadata_columns",
         "0003_report_ownership_columns",
+        "0004_investigation_traces",
     ]
     assert get_applied_migrations(fresh_engine) == applied
     # Idempotent second run applies nothing

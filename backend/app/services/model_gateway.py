@@ -4,6 +4,7 @@ import logging
 from typing import Dict, Any, Optional, List
 import httpx
 from backend.app.config import settings
+from backend.app.services.redaction import redact_secrets_in_text
 
 logger = logging.getLogger("amacti.services.model_gateway")
 
@@ -20,6 +21,8 @@ class ModelGatewayService:
             "last_active_model": None,
             "last_investigation_id": None,
             "gemini_latency_ms": None,
+            "gemini_verified": False,
+            "last_gemini_status": "unconfigured",
             "local_llm_latency_ms": None,
             "heuristic_latency_ms": None,
             "agent_speeds_ms": {},
@@ -80,7 +83,7 @@ class ModelGatewayService:
         }
 
     def set_mode(self, mode: str) -> str:
-        if mode in ["auto", "gemini", "local_llm", "heuristic"]:
+        if mode in ["auto", "gemini", "openrouter", "local_llm", "heuristic"]:
             self.mode = mode
             self._log_event(f"Gateway mode switched to: {mode.upper()}", "SYSTEM", 0)
             return self.mode
@@ -92,6 +95,8 @@ class ModelGatewayService:
         if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
             raise ValueError("Invalid API key format")
         settings.GEMINI_API_KEY = cleaned
+        self.stats["gemini_verified"] = False
+        self.stats["last_gemini_status"] = "configured_unverified"
         self._log_event("Google Gemini API Key updated in memory (non-persistent)", "Gemini Gateway", 0)
         return True
 
@@ -134,11 +139,11 @@ class ModelGatewayService:
             "timestamp": time.strftime("%H:%M:%S"),
             "investigation_id": investigation_id,
             "model": model_used,
-            "detail": detail,
+            "detail": redact_secrets_in_text(detail),
             "latency_ms": round(latency_ms, 1),
             "fallback": fallback,
             "status": status,
-            "failure_reason": failure_reason,
+            "failure_reason": redact_secrets_in_text(failure_reason) if failure_reason else None,
         }
         self.stats["logs"].insert(0, log_entry)
         if len(self.stats["logs"]) > 50:
@@ -173,7 +178,7 @@ class ModelGatewayService:
             "total_duration_ms": clean_total_ms,
             "gateway_model": gateway_model or self.stats.get("last_active_model"),
             "gateway_status": gateway_status,
-            "gateway_failure_reason": gateway_failure_reason,
+            "gateway_failure_reason": redact_secrets_in_text(gateway_failure_reason) if gateway_failure_reason else None,
             "gateway_latency_ms": round(float(gateway_latency_ms), 2) if gateway_latency_ms is not None else None,
             "overall_verdict": overall_verdict,
             "tool_error_count": int(tool_error_count or 0),
@@ -324,6 +329,7 @@ class ModelGatewayService:
         selected_mode = self.mode
         selected_provider = (
             "local_llm" if selected_mode == "local_llm"
+            else "openrouter" if selected_mode == "openrouter"
             else "heuristic" if selected_mode == "heuristic"
             else "gemini"
         )
@@ -338,11 +344,25 @@ class ModelGatewayService:
             elapsed_ms: float,
             failure_reason: Optional[str],
             outputs_provided: List[str],
+            dispatched: bool = False,
+            response_status: str = "not_dispatched",
         ) -> Dict[str, Any]:
+            usage = payload.get("usage")
+            cost_usd = payload.get("cost_usd")
+            cost_known = bool(payload.get("cost_known", False))
+            if not cost_known and actual_provider in ("local_llm", "heuristic", "simulated_demo"):
+                cost_usd = 0.0
+                cost_known = True
+            elif actual_provider == "none":
+                cost_usd = None
+                cost_known = False
+
             payload["selected_mode"] = selected_mode
             payload["selected_provider"] = selected_provider
             payload["actual_provider"] = actual_provider
             payload["status"] = status
+            payload["dispatched"] = dispatched
+            payload["response_status"] = response_status
             payload["failure_reason"] = failure_reason
             payload["fallback_outcome"] = fallback_outcome
             payload["outputs_provided"] = outputs_provided
@@ -351,8 +371,14 @@ class ModelGatewayService:
             payload["tool_verification"] = tool_call_results
             payload["investigation_id"] = investigation_id
             payload["gateway_latency_ms"] = round(elapsed_ms, 2)
+            payload["ttft_ms"] = payload.get("ttft_ms")
+            payload["ttft_measured"] = bool(payload.get("ttft_measured", False))
+            payload["usage"] = usage
+            payload["cost_usd"] = cost_usd
+            payload["cost_known"] = cost_known
             return payload
 
+        gemini_dispatched = False
         # Mode: Forced Local LLM
         if self.mode == "local_llm":
             res, err = await self._call_local_llm(target_url, domain, evidence_map)
@@ -378,18 +404,55 @@ class ModelGatewayService:
                     elapsed_ms=elapsed,
                     failure_reason=None,
                     outputs_provided=["advisory_summary", "advisory_verdict", "key_iocs"],
+                    dispatched=True,
+                    response_status="ok",
                 )
             if err:
                 failure_reasons.append(err)
 
+        # Mode: Forced OpenRouter
+        elif self.mode == "openrouter":
+            if settings.OPENROUTER_API_KEY:
+                res, err = await self._call_openrouter(target_url, domain, evidence_map)
+                if res:
+                    elapsed = (time.perf_counter() - start_time) * 1000
+                    self.stats["last_active_model"] = f"OpenRouter ({settings.OPENROUTER_MODEL})"
+                    self._record_latency(elapsed)
+                    self._log_event(
+                        f"Primary OpenRouter synthesis for {domain}",
+                        self.stats["last_active_model"],
+                        elapsed,
+                        investigation_id=investigation_id,
+                        status="completed",
+                    )
+                    res.setdefault("provenance", "Inferred")
+                    return _attach_meta(
+                        res,
+                        actual_provider="openrouter",
+                        status="completed",
+                        fallback_outcome="primary_succeeded",
+                        elapsed_ms=elapsed,
+                        failure_reason=None,
+                        outputs_provided=["advisory_summary", "advisory_verdict", "key_iocs"],
+                        dispatched=True,
+                        response_status="ok",
+                    )
+                if err:
+                    failure_reasons.append(err)
+            else:
+                failure_reasons.append("OPENROUTER_API_KEY not configured")
+
         # Mode: Forced Gemini
         elif self.mode == "gemini":
             if settings.GEMINI_API_KEY:
+                gemini_dispatched = True
                 res, err = await self._call_gemini(target_url, domain, evidence_map)
                 if res:
                     elapsed = (time.perf_counter() - start_time) * 1000
                     self.stats["gemini_requests"] += 1
                     self.stats["gemini_latency_ms"] = round(elapsed, 1)
+                    self.stats["gemini_verified"] = True
+                    self.stats["last_gemini_status"] = "verified"
                     self.stats["last_active_model"] = f"Google Gemini ({settings.GEMINI_MODEL})"
                     self._record_latency(elapsed)
                     self._log_event(
@@ -408,7 +471,11 @@ class ModelGatewayService:
                         elapsed_ms=elapsed,
                         failure_reason=None,
                         outputs_provided=["advisory_summary", "advisory_verdict", "key_iocs"],
+                        dispatched=True,
+                        response_status="ok",
                     )
+                self.stats["gemini_verified"] = False
+                self.stats["last_gemini_status"] = "error"
                 if err:
                     failure_reasons.append(err)
             else:
@@ -417,11 +484,14 @@ class ModelGatewayService:
         # Mode: Auto (Gemini Primary -> Local LLM Fallback -> Unavailable unless demo_mode)
         elif self.mode == "auto":
             if settings.GEMINI_API_KEY:
+                gemini_dispatched = True
                 res, err = await self._call_gemini(target_url, domain, evidence_map)
                 if res:
                     elapsed = (time.perf_counter() - start_time) * 1000
                     self.stats["gemini_requests"] += 1
                     self.stats["gemini_latency_ms"] = round(elapsed, 1)
+                    self.stats["gemini_verified"] = True
+                    self.stats["last_gemini_status"] = "verified"
                     self.stats["last_active_model"] = f"Google Gemini ({settings.GEMINI_MODEL})"
                     self._record_latency(elapsed)
                     self._log_event(
@@ -440,7 +510,11 @@ class ModelGatewayService:
                         elapsed_ms=elapsed,
                         failure_reason=None,
                         outputs_provided=["advisory_summary", "advisory_verdict", "key_iocs"],
+                        dispatched=True,
+                        response_status="ok",
                     )
+                self.stats["gemini_verified"] = False
+                self.stats["last_gemini_status"] = "error"
                 if err:
                     failure_reasons.append(err)
                 self.stats["fallback_triggers"] += 1
@@ -474,6 +548,8 @@ class ModelGatewayService:
                     elapsed_ms=elapsed,
                     failure_reason=joined_fail,
                     outputs_provided=["advisory_summary", "advisory_verdict", "key_iocs"],
+                    dispatched=True,
+                    response_status="ok",
                 )
             if local_err:
                 failure_reasons.append(local_err)
@@ -507,6 +583,8 @@ class ModelGatewayService:
                 elapsed_ms=elapsed,
                 failure_reason=joined_fail,
                 outputs_provided=["advisory_summary", "advisory_verdict", "key_iocs"],
+                dispatched=gemini_dispatched,
+                response_status="heuristic_local" if not gemini_dispatched else "fallback_after_error",
             )
 
         elapsed = (time.perf_counter() - start_time) * 1000
@@ -539,6 +617,8 @@ class ModelGatewayService:
             elapsed_ms=elapsed,
             failure_reason=joined_fail,
             outputs_provided=[],
+            dispatched=gemini_dispatched,
+            response_status="error" if gemini_dispatched else "not_dispatched",
         )
 
     def _record_latency(self, elapsed_ms: float):
@@ -571,7 +651,14 @@ class ModelGatewayService:
                 HumanMessage(content=prompt)
             ])
 
-            content = response.content
+            raw_content = response.content
+            if isinstance(raw_content, list):
+                content = "".join(
+                    block.get("text", "") if isinstance(block, dict) else str(block)
+                    for block in raw_content
+                ).strip()
+            else:
+                content = str(raw_content or "").strip()
             if "```json" in content:
                 content = content.split("```json")[1].split("```")[0].strip()
             elif "```" in content:
@@ -580,10 +667,94 @@ class ModelGatewayService:
             parsed = json.loads(content)
             parsed["model_used"] = f"Google Gemini ({settings.GEMINI_MODEL})"
             parsed["is_fallback"] = False
+            usage_meta = getattr(response, "usage_metadata", None)
+            if isinstance(usage_meta, dict):
+                p_tok = usage_meta.get("input_tokens") or usage_meta.get("prompt_tokens")
+                c_tok = usage_meta.get("output_tokens") or usage_meta.get("completion_tokens")
+                t_tok = usage_meta.get("total_tokens")
+                parsed["usage"] = {
+                    "prompt_tokens": int(p_tok) if p_tok is not None else None,
+                    "completion_tokens": int(c_tok) if c_tok is not None else None,
+                    "total_tokens": int(t_tok) if t_tok is not None else None,
+                }
+            # Cost not computed without live billing tier mapping; keep unknown distinct from zero
+            parsed["cost_usd"] = None
+            parsed["cost_known"] = False
+            parsed["ttft_ms"] = None
+            parsed["ttft_measured"] = False
             return parsed, None
         except Exception as e:
-            err_detail = f"{type(e).__name__}: {e}".strip(": ")
+            err_detail = redact_secrets_in_text(f"{type(e).__name__}: {e}".strip(": "))
             err_msg = f"Gemini error ({err_detail[:120]})"
+            logger.debug(err_msg)
+            return None, err_msg
+
+    async def _call_openrouter(self, target_url: str, domain: str, evidence_map: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Call OpenRouter chat completions API for advisory threat synthesis."""
+        try:
+            url = f"{settings.OPENROUTER_BASE_URL.rstrip('/')}/chat/completions"
+            prompt = (
+                f"You are an Autonomous Cyber Threat Intelligence Agent evaluating target URL: {target_url}\n"
+                f"Domain: {domain}\n"
+                f"Telemetry: {json.dumps(evidence_map, default=str)[:900]}\n\n"
+                "Return valid JSON only with keys: risk_score (integer 0-100), overall_verdict ('MALICIOUS'/'SUSPICIOUS'/'BENIGN'), "
+                "summary (plain-English forensic reasoning), key_iocs (list of strings)."
+            )
+            payload = {
+                "model": settings.OPENROUTER_MODEL,
+                "messages": [
+                    {"role": "system", "content": "You are a Lead Cyber Threat Intelligence evaluator. Output JSON only."},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.1,
+                "max_tokens": 300,
+                "response_format": {"type": "json_object"},
+            }
+            headers = {
+                "Authorization": f"Bearer {settings.OPENROUTER_API_KEY}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://amacti.local",
+                "X-Title": "AMACTI",
+            }
+            async with httpx.AsyncClient(timeout=14.0) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code != 200:
+                    return None, f"OpenRouter HTTP {resp.status_code}"
+                data = resp.json()
+                content = data["choices"][0]["message"]["content"]
+                if "```json" in content:
+                    content = content.split("```json")[1].split("```")[0].strip()
+                elif "```" in content:
+                    content = content.split("```")[1].split("```")[0].strip()
+                parsed = json.loads(content)
+                parsed["model_used"] = f"OpenRouter ({settings.OPENROUTER_MODEL})"
+                parsed["is_fallback"] = False
+                raw_usage = data.get("usage")
+                if isinstance(raw_usage, dict):
+                    p_tok = raw_usage.get("prompt_tokens")
+                    c_tok = raw_usage.get("completion_tokens")
+                    t_tok = raw_usage.get("total_tokens")
+                    parsed["usage"] = {
+                        "prompt_tokens": int(p_tok) if p_tok is not None else None,
+                        "completion_tokens": int(c_tok) if c_tok is not None else None,
+                        "total_tokens": int(t_tok) if t_tok is not None else None,
+                    }
+                    raw_cost = raw_usage.get("cost")
+                    if isinstance(raw_cost, (int, float)):
+                        parsed["cost_usd"] = round(float(raw_cost), 8)
+                        parsed["cost_known"] = True
+                    else:
+                        parsed["cost_usd"] = None
+                        parsed["cost_known"] = False
+                else:
+                    parsed["cost_usd"] = None
+                    parsed["cost_known"] = False
+                parsed["ttft_ms"] = None
+                parsed["ttft_measured"] = False
+                return parsed, None
+        except Exception as e:
+            err_detail = redact_secrets_in_text(f"{type(e).__name__}: {e}".strip(": "))
+            err_msg = f"OpenRouter error ({err_detail[:120]})"
             logger.debug(err_msg)
             return None, err_msg
 
@@ -623,10 +794,24 @@ class ModelGatewayService:
                     parsed = json.loads(content)
                     parsed["model_used"] = f"Local LLM ({settings.LOCAL_LLM_MODEL})"
                     parsed["is_fallback"] = True
+                    raw_usage = data.get("usage")
+                    if isinstance(raw_usage, dict):
+                        p_tok = raw_usage.get("prompt_tokens")
+                        c_tok = raw_usage.get("completion_tokens")
+                        t_tok = raw_usage.get("total_tokens")
+                        parsed["usage"] = {
+                            "prompt_tokens": int(p_tok) if p_tok is not None else None,
+                            "completion_tokens": int(c_tok) if c_tok is not None else None,
+                            "total_tokens": int(t_tok) if t_tok is not None else None,
+                        }
+                    parsed["cost_usd"] = 0.0
+                    parsed["cost_known"] = True
+                    parsed["ttft_ms"] = None
+                    parsed["ttft_measured"] = False
                     return parsed, None
                 return None, f"Local LLM HTTP {resp.status_code}"
         except Exception as e:
-            err_detail = f"{type(e).__name__}: {e}".strip(": ")
+            err_detail = redact_secrets_in_text(f"{type(e).__name__}: {e}".strip(": "))
             err_msg = f"Local LLM unavailable ({err_detail[:120]})"
             logger.debug(err_msg)
             return None, err_msg
@@ -663,11 +848,22 @@ class ModelGatewayService:
         avg_lat = round(self.stats["total_latency_ms"] / total, 2) if total > 0 else None
         fallback_rate = round((self.stats["fallback_triggers"] / total) * 100, 1) if total > 0 else None
 
+        gemini_configured = bool(settings.GEMINI_API_KEY)
+        gemini_verified = bool(gemini_configured and self.stats.get("gemini_verified"))
+        gemini_status = (
+            "verified" if gemini_verified
+            else ("error" if (gemini_configured and self.stats.get("last_gemini_status") == "error")
+                  else ("configured_unverified" if gemini_configured else "unconfigured"))
+        )
+
         return {
             "mode": self.mode,
             "primary_model": f"Google Gemini ({settings.GEMINI_MODEL})",
             "fallback_model": f"Local LLM ({settings.LOCAL_LLM_MODEL} @ {settings.LOCAL_LLM_URL})",
-            "gemini_available": bool(settings.GEMINI_API_KEY),
+            "gemini_available": gemini_configured,
+            "gemini_configured": gemini_configured,
+            "gemini_verified": gemini_verified,
+            "gemini_status": gemini_status,
             "stats": {
                 "total_requests": total,
                 "gemini_requests": self.stats["gemini_requests"],

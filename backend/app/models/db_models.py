@@ -54,3 +54,20 @@ class IndiaCtiDatasetDB(Base):
     description = Column(Text, nullable=True)
     features = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=_utc_now, nullable=False)
+
+
+class InvestigationTraceDB(Base):
+    __tablename__ = "investigation_traces"
+
+    investigation_id = Column(String(64), primary_key=True, index=True)
+    owner_id = Column(String(64), nullable=True, index=True)
+    correlation_id = Column(String(128), nullable=False, index=True)
+    replay_case_id = Column(String(64), nullable=True, index=True)
+    activity_mode = Column(String(24), default="live", nullable=False)
+    overall_verdict = Column(String(32), nullable=False)
+    risk_score = Column(Integer, nullable=False)
+    report_saved = Column(Boolean, default=True, nullable=False)
+    trace_saved = Column(Boolean, default=True, nullable=False)
+    persistence_error = Column(Text, nullable=True)
+    trace_data = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=_utc_now, nullable=False)

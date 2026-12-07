@@ -63,10 +63,16 @@ def _m0003_ownership_columns(target_engine: Engine) -> None:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_analyst_feedbacks_owner_id ON analyst_feedbacks (owner_id)"))
 
 
+def _m0004_investigation_traces(target_engine: Engine) -> None:
+    from backend.app.models.db_models import InvestigationTraceDB
+    InvestigationTraceDB.__table__.create(bind=target_engine, checkfirst=True)
+
+
 MIGRATIONS: List[Tuple[str, str, MigrationFn]] = [
     ("0001_initial_schema", "Create core AMACTI ORM tables", _m0001_initial_schema),
     ("0002_india_cti_metadata_columns", "Add sample_id, split, and description to india_cti_dataset", _m0002_india_cti_columns),
     ("0003_report_ownership_columns", "Add owner_id columns and indexes on investigations and analyst_feedbacks", _m0003_ownership_columns),
+    ("0004_investigation_traces", "Add investigation_traces table with ownership and replay indexing", _m0004_investigation_traces),
 ]
 
 

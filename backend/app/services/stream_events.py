@@ -1,6 +1,7 @@
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
+from backend.app.services.redaction import redact_secrets_in_text
 
 STREAM_SCHEMA_VERSION = "3.0"
 
@@ -10,6 +11,11 @@ StreamEventType = Literal[
     "tool_started",
     "tool_completed",
     "tool_failed",
+    "guardrail_evaluated",
+    "agent_handoff",
+    "model_advisory_completed",
+    "scorer_completed",
+    "trace_persisted",
     "evidence_collected",
     "agent_completed",
     "score_updated",
@@ -77,7 +83,8 @@ def sanitize_stream_value(value: Any, max_str_len: int = 400) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value if len(value) <= max_str_len else value[:max_str_len] + "..."
+        redacted = redact_secrets_in_text(value)
+        return redacted if len(redacted) <= max_str_len else redacted[:max_str_len] + "..."
     if isinstance(value, list):
         return [sanitize_stream_value(item, max_str_len=max_str_len) for item in value[:25]]
     if isinstance(value, dict):
@@ -98,7 +105,7 @@ def sanitize_stream_value(value: Any, max_str_len: int = 400) -> Any:
                 continue
             cleaned[str(k)] = sanitize_stream_value(v, max_str_len=max_str_len)
         return cleaned
-    return str(value)[:max_str_len]
+    return redact_secrets_in_text(str(value))[:max_str_len]
 
 
 def build_stream_event(
@@ -116,6 +123,10 @@ def build_stream_event(
     provenance: Optional[str] = None,
     message: str = "",
     progress: Optional[int] = None,
+    span_id: Optional[str] = None,
+    parent_span_id: Optional[str] = None,
+    stage: Optional[str] = None,
+    correlation_id: Optional[str] = None,
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Construct a versioned, sanitized execution stream event."""
@@ -139,6 +150,14 @@ def build_stream_event(
         "message": sanitize_stream_value(message, max_str_len=500),
         "progress": progress,
     }
+    if span_id:
+        event["span_id"] = span_id
+    if parent_span_id:
+        event["parent_span_id"] = parent_span_id
+    if stage:
+        event["stage"] = stage
+    if correlation_id:
+        event["correlation_id"] = correlation_id
     if payload:
         event["payload"] = sanitize_stream_value(payload)
     return event

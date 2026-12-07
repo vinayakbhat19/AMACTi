@@ -1,6 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -104,6 +104,17 @@ def readiness_check():
             status_code=503,
             content={"status": "NOT_READY", "reason": str(exc)[:140]},
         )
+
+@app.get("/metrics")
+def prometheus_metrics():
+    if not settings.ENABLE_PROMETHEUS_METRICS:
+        return JSONResponse(status_code=404, content={"detail": "Prometheus metrics disabled"})
+    from backend.app.services.telemetry_export import metrics_registry
+    return Response(
+        content=metrics_registry.render_prometheus_text(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
 
 if __name__ == "__main__":
     import uvicorn

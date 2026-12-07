@@ -1,17 +1,13 @@
 const API_BASE = '/api';
 
+let _inMemoryAuthToken = '';
+
 export function getAuthToken() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return '';
-  return (window.sessionStorage.getItem('amacti_api_token') || '').trim();
+  return _inMemoryAuthToken;
 }
 
 export function setAuthToken(token) {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
-  if (token && token.trim()) {
-    window.sessionStorage.setItem('amacti_api_token', token.trim());
-  } else {
-    window.sessionStorage.removeItem('amacti_api_token');
-  }
+  _inMemoryAuthToken = token && typeof token === 'string' ? token.trim() : '';
 }
 
 function buildAuthHeaders(extra = {}) {
@@ -36,10 +32,14 @@ export async function getSystemStatus() {
 }
 
 export async function postInvestigate(url, tags = [], options = {}) {
+  const payload = { url, tags, demo_mode: Boolean(options.demoMode) };
+  if (options.replayCaseId) {
+    payload.replay_case_id = options.replayCaseId;
+  }
   const res = await fetch(`${API_BASE}/investigate`, {
     method: 'POST',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ url, tags, demo_mode: Boolean(options.demoMode) }),
+    body: JSON.stringify(payload),
     signal: options.signal
   });
   if (!res.ok) {
@@ -60,6 +60,7 @@ export function streamInvestigate(url, options = {}) {
   const {
     tags = [],
     demoMode = false,
+    replayCaseId = null,
     signal,
     timeoutMs = 60000,
     onEvent,
@@ -132,11 +133,15 @@ export function streamInvestigate(url, options = {}) {
   ws.addEventListener('open', () => {
     if (cancelled) return;
     opened = true;
-    ws.send(JSON.stringify({
+    const reqMsg = {
       url,
       tags,
       demo_mode: Boolean(demoMode),
-    }));
+    };
+    if (replayCaseId) {
+      reqMsg.replay_case_id = replayCaseId;
+    }
+    ws.send(JSON.stringify(reqMsg));
   });
 
   ws.addEventListener('message', (msgEvent) => {
@@ -187,7 +192,46 @@ export async function getInvestigationById(id, options = {}) {
     headers: buildAuthHeaders(),
     signal: options.signal
   });
-  if (!res.ok) throw new Error('Failed to fetch investigation');
+  if (!res.ok) await throwResponseError(res, 'Failed to fetch investigation');
+  return res.json();
+}
+
+export async function getInvestigationTrace(id, options = {}) {
+  const res = await fetch(`${API_BASE}/investigations/${id}/trace`, {
+    headers: buildAuthHeaders(),
+    signal: options.signal
+  });
+  if (!res.ok) await throwResponseError(res, 'Failed to fetch investigation trace');
+  return res.json();
+}
+
+export async function listTraces(options = {}) {
+  const params = new URLSearchParams();
+  if (options.limit) params.set('limit', String(options.limit));
+  if (options.replayCaseId) params.set('replay_case_id', options.replayCaseId);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await fetch(`${API_BASE}/traces${qs}`, {
+    headers: buildAuthHeaders(),
+    signal: options.signal
+  });
+  if (!res.ok) await throwResponseError(res, 'Failed to list investigation traces');
+  return res.json();
+}
+
+export async function getReplayCases() {
+  const res = await fetch(`${API_BASE}/replays/cases`, {
+    headers: buildAuthHeaders()
+  });
+  if (!res.ok) await throwResponseError(res, 'Failed to load replay cases');
+  return res.json();
+}
+
+export async function getObservabilityLinks(correlationId = '') {
+  const qs = correlationId ? `?correlation_id=${encodeURIComponent(correlationId)}` : '';
+  const res = await fetch(`${API_BASE}/observability/links${qs}`, {
+    headers: buildAuthHeaders()
+  });
+  if (!res.ok) return { prometheus_enabled: false, langfuse_enabled: false, langfuse_trace_url: null, grafana_dashboard_url: null };
   return res.json();
 }
 

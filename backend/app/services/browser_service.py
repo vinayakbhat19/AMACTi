@@ -133,6 +133,7 @@ class BrowserVisualService:
             "load_status": "PENDING",
             "error_code": None,
             "error_message": None,
+            "guardrail_events": [],
         }
 
         # Controlled local replay / fixture capture path (never initiates outbound network calls)
@@ -158,6 +159,16 @@ class BrowserVisualService:
                 "load_status": frame_status,
                 "error_code": frame_dom.get("error_code"),
                 "error_message": frame_dom.get("error_message"),
+                "guardrail_events": [
+                    {
+                        "policy_name": "playwright_sandbox_execution_gate",
+                        "policy_version": "1.0",
+                        "requested_action": "browser_capture_or_replay",
+                        "outcome": "allow",
+                        "reason_code": "OFFLINE_REPLAY_FRAME" if is_replay else "LOCAL_FIXTURE_FRAME",
+                        "dispatched": True,
+                    }
+                ],
             })
             return {"data_uri": safe_frame_uri, "screenshot_path": None, "dom_data": dom_data}
 
@@ -166,12 +177,29 @@ class BrowserVisualService:
             dom_data["load_status"] = "DISABLED"
             dom_data["error_code"] = "BROWSER_CAPTURE_DISABLED"
             dom_data["error_message"] = "Live browser capture disabled (requires isolated worker and outbound network controls)."
+            dom_data["guardrail_events"] = [
+                {
+                    "policy_name": "playwright_sandbox_execution_gate",
+                    "policy_version": "1.0",
+                    "requested_action": "launch_headless_chromium",
+                    "outcome": "block",
+                    "reason_code": "SANDBOX_FLAGS_DISABLED",
+                    "dispatched": False,
+                }
+            ]
             logger.info("Skipping live browser capture: ENABLE_PLAYWRIGHT/PLAYWRIGHT_ISOLATED_SANDBOX_ENABLED not both active.")
             return {"data_uri": "", "screenshot_path": None, "dom_data": dom_data}
 
         allowed, block_reason, target = validate_outbound_browser_target(url)
         if not allowed:
             is_dns_missing = "DNS resolution failed" in (block_reason or "")
+            reason_code = (
+                "DNS_NXDOMAIN"
+                if is_dns_missing
+                else ("LOCAL_HOSTNAME_BLOCKED" if "local hostname" in (block_reason or "").lower()
+                      else ("PRIVATE_IP_BLOCKED" if "non-public ip" in (block_reason or "").lower()
+                            else "OUTBOUND_POLICY_BLOCKED"))
+            )
             dom_data["capture_mode"] = "blocked"
             dom_data["load_status"] = "BLOCKED"
             dom_data["error_code"] = "DNS_PROBE_FINISHED_NXDOMAIN" if is_dns_missing else "OUTBOUND_POLICY_BLOCKED"
@@ -180,8 +208,45 @@ class BrowserVisualService:
                 if is_dns_missing
                 else block_reason
             )
+            dom_data["guardrail_events"] = [
+                {
+                    "policy_name": "playwright_sandbox_execution_gate",
+                    "policy_version": "1.0",
+                    "requested_action": "launch_headless_chromium",
+                    "outcome": "allow",
+                    "reason_code": "SANDBOX_FLAGS_ENABLED",
+                    "dispatched": True,
+                },
+                {
+                    "policy_name": "outbound_browser_target_guardrail",
+                    "policy_version": "1.0",
+                    "requested_action": "navigate_external_target",
+                    "outcome": "block",
+                    "reason_code": reason_code,
+                    "dispatched": False,
+                },
+            ]
             logger.warning(f"Blocked browser capture for target: {block_reason}")
             return {"data_uri": "", "screenshot_path": None, "dom_data": dom_data}
+
+        dom_data["guardrail_events"] = [
+            {
+                "policy_name": "playwright_sandbox_execution_gate",
+                "policy_version": "1.0",
+                "requested_action": "launch_headless_chromium",
+                "outcome": "allow",
+                "reason_code": "SANDBOX_FLAGS_ENABLED",
+                "dispatched": True,
+            },
+            {
+                "policy_name": "outbound_browser_target_guardrail",
+                "policy_version": "1.0",
+                "requested_action": "navigate_external_target",
+                "outcome": "allow",
+                "reason_code": "PUBLIC_TARGET_ALLOWED",
+                "dispatched": True,
+            },
+        ]
 
         # When isolated subprocess worker mode is enabled (default for production live capture),
         # spawn a separate child process with secrets stripped & CPU/timeout limits enforced.
@@ -481,8 +546,8 @@ class BrowserVisualService:
             "Provide findings in structured JSON with keys: brand_detected, domain_brand_match (bool), has_credential_form (bool), visual_urgency_detected (bool), risk_score (float), findings (list of strings)."
         )
 
-        # 1. Primary: Google Gemini Vision
-        if settings.GEMINI_API_KEY and data_uri.startswith("data:image/"):
+        # 1. Primary: Google Gemini Vision (live capture only; never call external Gemini on offline replay/fixture frames)
+        if settings.GEMINI_API_KEY and data_uri.startswith("data:image/") and dom_data.get("capture_mode") not in ("replay", "fixture"):
             try:
                 from langchain_google_genai import ChatGoogleGenerativeAI
                 from langchain_core.messages import HumanMessage, SystemMessage

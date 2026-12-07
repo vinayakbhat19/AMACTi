@@ -9,10 +9,12 @@ import ModelGatewayPanel from './components/ModelGatewayPanel';
 import HistoryDrawer from './components/HistoryDrawer';
 import StixExportModal from './components/StixExportModal';
 import LiveStreamPanel from './components/LiveStreamPanel';
+import InvestigationTraceView from './components/InvestigationTraceView';
 import {
   getSystemStatus,
   getInvestigations,
   getInvestigationById,
+  getInvestigationTrace,
   postInvestigate,
   streamInvestigate,
   getGatewayMetrics,
@@ -171,8 +173,12 @@ function ease(t) {
 }
 
 export default function App() {
-  // Navigation & Views: 'office' | 'report' | 'debate' | 'memory' | 'visual' | 'gateway'
-  const [view, setView] = useState('office');
+  // Navigation & Views: 'office' | 'report' | 'trace' | 'debate' | 'memory' | 'visual' | 'gateway'
+  const [view, setView] = useState(() => {
+    if (typeof window === 'undefined') return 'office';
+    const v = new URLSearchParams(window.location.search).get('view');
+    return ['office', 'report', 'trace', 'debate', 'memory', 'visual', 'gateway'].includes(v) ? v : 'office';
+  });
   const [camera, setCamera] = useState('iso');
 
   // Input & Simulation State
@@ -318,8 +324,12 @@ export default function App() {
     getInvestigations(15).then((data) => {
       if (!tracker.isCurrent(initReqId)) return;
       setInvestigations(data || []);
-      if (data && data.length > 0 && !reportRef.current) {
-        getInvestigationById(data[0].id, { signal: initSignal }).then((fullRep) => {
+      const urlInvId = typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('investigation')
+        : null;
+      const targetId = urlInvId || (data && data.length > 0 ? data[0].id : null);
+      if (targetId && (!reportRef.current || urlInvId)) {
+        getInvestigationById(targetId, { signal: initSignal }).then((fullRep) => {
           if (!tracker.isCurrent(initReqId)) return;
           if (fullRep) {
             reportRef.current = fullRep;
@@ -345,6 +355,26 @@ export default function App() {
   useEffect(() => {
     return refreshDashboardData();
   }, [refreshDashboardData]);
+
+  // Sync URL query params so browser refresh restores exact selected investigation & view
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.replaceState) return;
+    const params = new URLSearchParams(window.location.search);
+    const activeId = currentReport?.id || streamState.activeInvestigationId;
+    if (activeId) {
+      params.set('investigation', activeId);
+    }
+    if (view && view !== 'office') {
+      params.set('view', view);
+    } else {
+      params.delete('view');
+    }
+    const nextSearch = params.toString() ? `?${params.toString()}` : window.location.pathname;
+    const nextUrl = params.toString() ? `${window.location.pathname}?${params.toString()}` : window.location.pathname;
+    if (window.location.pathname + window.location.search !== nextUrl) {
+      window.history.replaceState(null, '', nextSearch);
+    }
+  }, [view, currentReport?.id, streamState.activeInvestigationId]);
 
   const addLog = useCallback((text, color = '#232024') => {
     const stamp = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -716,8 +746,9 @@ export default function App() {
   };
 
   // Start URL Analysis driven by real WebSocket backend events
-  const handleAnalyzeURL = (overrideUrl) => {
+  const handleAnalyzeURL = (overrideUrl, analyzeOptions = {}) => {
     const target = (typeof overrideUrl === 'string' ? overrideUrl : urlInput).trim() || 'https://example.com';
+    const replayCaseId = analyzeOptions?.replayCaseId || null;
     if (!getAuthToken()) {
       setAuthRequired(true);
       setAuthErrorMsg('Sign in with your Bearer token before analyzing URLs.');
@@ -726,6 +757,9 @@ export default function App() {
       setBackendStatus('idle');
       setStageStatusLabel('Authentication Required — Sign In Above');
       return;
+    }
+    if (analyzeOptions?.openTraceTab) {
+      setView('trace');
     }
     wsAbortRef.current?.();
     wsAbortRef.current = null;
@@ -774,7 +808,7 @@ export default function App() {
     setStreamState(initStream);
 
     const runRestFallback = () => {
-      postInvestigate(target, [], { signal, demoMode })
+      postInvestigate(target, [], { signal, demoMode: replayCaseId ? false : demoMode, replayCaseId })
         .then((rep) => {
           if (!requestTrackerRef.current.isCurrent(reqId)) return;
           applyCompletedReport(rep);
@@ -798,7 +832,8 @@ export default function App() {
     };
 
     const abortWs = streamInvestigate(target, {
-      demoMode,
+      demoMode: replayCaseId ? false : demoMode,
+      replayCaseId,
       signal,
       timeoutMs: 60000,
       onEvent: (msg) => {
@@ -1086,6 +1121,17 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setView('trace')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'trace'
+                ? 'tactile-pill-active'
+                : 'tactile-pill'
+                }`}
+              title="Observable Investigation Trace Waterfall, Guardrails, Handoffs & Replay Compare"
+            >
+              🔎 Investigation Trace
+            </button>
+            <button
+              type="button"
               onClick={() => setView('debate')}
               className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${view === 'debate'
                 ? 'tactile-pill-active'
@@ -1278,6 +1324,7 @@ export default function App() {
                 e.preventDefault();
                 const cleaned = tokenInput.trim();
                 setAuthToken(cleaned);
+                setTokenInput('');
                 if (cleaned) {
                   setAuthRequired(false);
                   setAuthErrorMsg('');
@@ -1722,6 +1769,46 @@ export default function App() {
                 demoMode={Boolean(currentReport?.demo_mode || demoMode)}
                 backendStatus={backendStatus}
                 persistenceError={streamState.persistenceError}
+              />
+            </motion.div>
+          )}
+
+          {view === 'trace' && (
+            <motion.div
+              key="trace"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.2 }}
+            >
+              <InvestigationTraceView
+                investigationId={currentReport?.id || streamState.activeInvestigationId}
+                currentReport={currentReport}
+                streamState={streamState}
+                isRunning={backendStatus === 'pending'}
+                onRunReplayCase={(caseId, caseUrl) => {
+                  if (caseUrl) setUrlInput(caseUrl);
+                  handleAnalyzeURL(caseUrl || urlInput, { replayCaseId: caseId, openTraceTab: true });
+                }}
+                onSelectHistoricalInvestigation={async (id) => {
+                  const { id: reqId, signal } = requestTrackerRef.current.begin();
+                  try {
+                    const full = await getInvestigationById(id, { signal });
+                    if (!requestTrackerRef.current.isCurrent(reqId) || !full) return;
+                    if (!full.trace) {
+                      full.trace = await getInvestigationTrace(id, { signal }).catch(() => null);
+                    }
+                    reportRef.current = full;
+                    setCurrentReport(full);
+                    setBackendStatus('complete');
+                    setActiveUrl(full.target_url);
+                    setUrlInput(full.target_url);
+                    setThreatScore(full.risk_score || 0);
+                    setVerdict(normalizeReportVerdict(full.overall_verdict));
+                  } catch (e) {
+                    if (e?.name !== 'AbortError') console.error(e);
+                  }
+                }}
               />
             </motion.div>
           )}

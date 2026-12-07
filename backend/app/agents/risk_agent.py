@@ -698,6 +698,7 @@ class RiskAnalysisAgent(BaseAgent):
         )
 
         return {
+            "scorer_version": "SCORE_MATRIX_V1",
             "weights_breakdown": breakdown,
             "total_weighted_score": aggregated_score,
             "formula": formula_str,

@@ -75,5 +75,8 @@ async def test_phase6_offline_replay_evaluation_suite():
     assert result["answer_quality"]["citation_valid_rate"] == 1.0
     assert result["verdict_quality_eval_split"]["benign_lookalike_fpr"] == 0.0
     assert result["workflow_quality"]["total_duplicate_calls"] == 0
-    assert len(result["model_comparison"]) == 3
+    assert len(result["model_comparison"]) == 4
+    assert "agent_quality_summary" in result
+    assert result["agent_quality_summary"]["total_missed_evidence"] == 0
+    assert result["agent_quality_summary"]["total_guardrail_false_blocks"] == 0
 

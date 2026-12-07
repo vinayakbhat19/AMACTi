@@ -7,7 +7,7 @@ from backend.app.rate_limit import check_websocket_rate_limit
 from backend.app.models.schemas import InvestigationRequest
 from backend.app.orchestrator.graph import orchestrator
 from backend.app.database import SessionLocal
-from backend.app.services.retention_service import save_investigation_report
+from backend.app.services.retention_service import save_investigation_report, save_trace_record
 from backend.app.services.stream_events import build_stream_event
 
 logger = logging.getLogger("amacti.websocket")
@@ -101,13 +101,30 @@ async def websocket_investigate(websocket: WebSocket):
 
         # Persist to database with caller ownership; surface persistence failure explicitly
         persistence_error = None
+        report_saved = True
+        trace_saved = False
         db = SessionLocal()
         try:
             save_investigation_report(db, report, owner_id=principal.user_id)
+            trace_saved = getattr(report, "trace", None) is not None
         except Exception as db_err:
+            report_saved = False
             persistence_error = f"Report persistence failed: {str(db_err)}"
             logger.error(f"Failed to persist report via WS: {db_err}")
             db.rollback()
+            if getattr(report, "trace", None) is not None:
+                try:
+                    save_trace_record(
+                        db,
+                        report.trace,
+                        owner_id=principal.user_id,
+                        report_saved=False,
+                        err=persistence_error,
+                    )
+                    trace_saved = True
+                except Exception as trace_err:
+                    db.rollback()
+                    logger.error(f"Failed to persist partial trace via WS: {trace_err}")
             fail_event = build_stream_event(
                 event_type="persistence_failed",
                 investigation_id=report.id,
@@ -117,8 +134,9 @@ async def websocket_investigate(websocket: WebSocket):
                 status="failed",
                 evidence_ids=[ev.evidence_id for ev in report.agent_evidence.values() if ev.evidence_id],
                 message=persistence_error,
-                payload={"error": persistence_error, "report_saved": False},
+                payload={"error": persistence_error, "report_saved": False, "trace_saved": trace_saved},
             )
+            stream_meta["max_seq"] += 1
             await websocket.send_text(json.dumps({
                 "type": "persistence_failed",
                 "schema_version": fail_event["schema_version"],
@@ -127,6 +145,37 @@ async def websocket_investigate(websocket: WebSocket):
             }))
         finally:
             db.close()
+
+        if getattr(report, "trace", None) is not None or persistence_error:
+            persist_evt = build_stream_event(
+                event_type="trace_persisted",
+                investigation_id=report.id,
+                seq=stream_meta["max_seq"] + 1,
+                agent_id="persistence",
+                agent_name="Report Persistence Service",
+                status="completed" if (report_saved and trace_saved) else ("partial" if trace_saved else "failed"),
+                correlation_id=getattr(report, "correlation_id", None),
+                stage="persistence",
+                message=(
+                    "Investigation report and trace persisted."
+                    if (report_saved and trace_saved)
+                    else ("Trace saved while report persistence failed." if trace_saved else "Persistence failed.")
+                ),
+                payload={
+                    "report_saved": report_saved,
+                    "trace_saved": trace_saved,
+                    "partial_state_saved": (not report_saved and trace_saved) or any(
+                        ev.status in ("timed_out", "failed", "partial") for ev in (report.agent_evidence or {}).values()
+                    ),
+                    "error": persistence_error,
+                },
+            )
+            await websocket.send_text(json.dumps({
+                "type": "trace_persisted",
+                "schema_version": persist_evt["schema_version"],
+                "event": persist_evt,
+                "data": persist_evt,
+            }))
 
         # Send final completed report envelope
         await websocket.send_text(json.dumps({

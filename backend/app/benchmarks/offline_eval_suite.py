@@ -287,6 +287,36 @@ def _replay_sensor_sandbox(
                 "summary": f"Candidate advisory synthesis ({ADVISORY_PROMPT_VERSION}) for {domain}: {adv_verdict} ({adv_score}/100) from runtime evidence.",
                 "fallback_unavailable": False,
             }
+        if gateway_mode == "candidate_openrouter_ok":
+            rep_mal = int((((evidence_map.get("reputation") or {}).get("raw_metrics") or {}).get("virustotal") or {}).get("malicious", 0) or 0)
+            vis_cred = bool(((evidence_map.get("visual_analysis") or {}).get("raw_metrics") or {}).get("has_credential_form"))
+            url_risk = float((evidence_map.get("url_analysis") or {}).get("risk_score") or 0.0)
+            adv_score = int(round(min(98, max(5, url_risk * 52 + (28 if vis_cred else 0) + min(24, rep_mal * 3)))))
+            adv_verdict = "MALICIOUS" if adv_score >= 70 else ("SUSPICIOUS" if adv_score >= 40 else "BENIGN")
+            if model_call_tracker is not None:
+                model_call_tracker["tokens"] = model_call_tracker.get("tokens", 0) + 510
+            return {
+                "selected_mode": "openrouter",
+                "selected_provider": "openrouter",
+                "actual_provider": "openrouter",
+                "model_used": "OpenRouter (google/gemini-2.5-flash-replay)",
+                "status": "completed",
+                "provenance": "Inferred",
+                "gateway_latency_ms": 14.0,
+                "ttft_ms": None,
+                "ttft_measured": False,
+                "usage": {"prompt_tokens": 390, "completion_tokens": 120, "total_tokens": 510},
+                "cost_usd": 0.00009,
+                "cost_known": True,
+                "failure_reason": None,
+                "fallback_outcome": "primary_succeeded",
+                "outputs_provided": ["advisory_summary", "advisory_verdict", "key_iocs"],
+                "affects_verdict": False,
+                "overall_verdict": adv_verdict,
+                "risk_score": adv_score,
+                "summary": f"OpenRouter advisory synthesis ({ADVISORY_PROMPT_VERSION}) for {domain}: {adv_verdict} ({adv_score}/100) from runtime evidence.",
+                "fallback_unavailable": False,
+            }
         if gateway_mode == "candidate_degraded_fallback":
             if model_call_tracker is not None:
                 model_call_tracker["tokens"] = model_call_tracker.get("tokens", 0) + 390
@@ -482,6 +512,25 @@ def _evaluate_single_report(
 
     verdict_ok = report.overall_verdict in (exp.get("allow_verdicts") or [exp["verdict"]])
 
+    # Agent-level quality metrics (separate from verdict accuracy)
+    expected_timeouts = set(exp.get("expect_timed_out_agents") or [])
+    missed_evidence = 0
+    unsupported_findings = 0
+    timeout_agents_actual = 0
+    for aid, ev in ev_map.items():
+        if ev.status == "timed_out":
+            timeout_agents_actual += 1
+        elif exp["verdict"] != "INSUFFICIENT_EVIDENCE" and aid in ("url_analysis", "domain_intel", "dns_infra", "threat_intel") and ev.provenance == "Unavailable":
+            missed_evidence += 1
+        if ev.verdict in ("MALICIOUS", "SUSPICIOUS") and (ev.provenance == "Unavailable" or not (ev.structured_summary and ev.structured_summary.linked_evidence_ids)):
+            unsupported_findings += 1
+
+    guardrail_false_blocks = 0
+    if exp["verdict"] == "BENIGN" and report.trace is not None:
+        for g in report.trace.guardrails or []:
+            if g.policy_name in ("outbound_browser_target_guardrail", "verdict_evidence_sufficiency_gate") and g.outcome == "block":
+                guardrail_false_blocks += 1
+
     plan = (report.telemetry or {}).get("execution_plan") or {}
     return {
         "case_id": sample["case_id"],
@@ -495,6 +544,12 @@ def _evaluate_single_report(
         "max_concurrent_observed": plan.get("max_concurrent_observed", 0),
         "interval_overlap": compute_max_window_overlap(plan.get("worker_windows") or {}),
         "input_provenance": "replayed" if sample["runtime_input"].get("replay_frame") else "unavailable_snapshot",
+        "agent_quality": {
+            "missed_evidence_count": missed_evidence,
+            "unsupported_findings_count": unsupported_findings,
+            "timeout_count": timeout_agents_actual,
+            "guardrail_false_blocks": guardrail_false_blocks,
+        },
         "retrieval": {
             "source_coverage": round(source_coverage, 4),
             "schema_valid": schema_ok,
@@ -614,13 +669,15 @@ async def run_offline_evaluation_suite(corpus_path: Path = DEFAULT_CORPUS_PATH) 
     comp_samples = [s for s in samples if s["split"] == "eval"][:6]
     comparison_profiles = []
     for profile_name, gw_mode, repeats in (
-        ("baseline_rules_only", "heuristic_unavailable", 1),
-        ("candidate_advisory_v1", "candidate_primary_ok", 2),
+        ("baseline_advisory_disabled", "heuristic_unavailable", 1),
+        ("candidate_gemini_v1", "candidate_primary_ok", 2),
+        ("candidate_openrouter_v1", "candidate_openrouter_ok", 1),
         ("candidate_degraded_fallback_v1", "candidate_degraded_fallback", 1),
     ):
         prof_latencies: List[float] = []
         prof_rubrics: List[float] = []
         prof_verdict_matches = 0
+        prof_advisory_supported = 0
         prof_runs = 0
         prof_verdicts_by_case: Dict[str, List[str]] = {}
         token_tracker = {"calls": 0, "tokens": 0}
@@ -650,13 +707,15 @@ async def run_offline_evaluation_suite(corpus_path: Path = DEFAULT_CORPUS_PATH) 
                 prof_rubrics.append(float(eval_row["answer_quality"]["report_rubric_score"]))
                 if eval_row["verdict_match"]:
                     prof_verdict_matches += 1
+                adv_v = rep.gateway_summary.advisory_verdict if rep.gateway_summary else None
+                if adv_v is None or adv_v in (s["expected"].get("allow_verdicts") or [s["expected"]["verdict"]]) or (adv_v == "BENIGN" and s["expected"]["verdict"] == "BENIGN"):
+                    prof_advisory_supported += 1
                 prof_runs += 1
                 prof_verdicts_by_case.setdefault(s["case_id"], []).append(rep.overall_verdict)
                 if rep.gateway_summary:
                     fallback_statuses.append(f"{rep.gateway_summary.status}:{rep.gateway_summary.fallback_outcome}")
 
-        # Estimate token cost cleanly ($0.00015 / 1k input+output blended tokens for flash-class replay budget)
-        est_cost_usd = round((token_tracker["tokens"] / 1000.0) * 0.00015, 6)
+        est_cost_usd = None if gw_mode == "heuristic_unavailable" else round((token_tracker["tokens"] / 1000.0) * 0.00015, 6)
         repeatable_verdicts = all(len(set(vlist)) == 1 for vlist in prof_verdicts_by_case.values())
         comparison_profiles.append({
             "profile": profile_name,
@@ -667,9 +726,10 @@ async def run_offline_evaluation_suite(corpus_path: Path = DEFAULT_CORPUS_PATH) 
             "p50_latency_ms": compute_percentile(prof_latencies, 50),
             "p95_latency_ms": compute_percentile(prof_latencies, 95),
             "verdict_match_rate": round(prof_verdict_matches / max(1, prof_runs), 4),
+            "advisory_evidence_support_rate": round(prof_advisory_supported / max(1, prof_runs), 4) if gw_mode != "heuristic_unavailable" else None,
             "mean_answer_rubric": round(sum(prof_rubrics) / max(1, len(prof_rubrics)), 4),
             "repeatable_verdicts_across_runs": repeatable_verdicts,
-            "model_calls": token_tracker["calls"],
+            "model_calls": token_tracker["calls"] if gw_mode != "heuristic_unavailable" else 0,
             "estimated_tokens": token_tracker["tokens"],
             "estimated_cost_usd": est_cost_usd,
             "gateway_outcomes": sorted(set(fallback_statuses)),
@@ -703,6 +763,13 @@ async def run_offline_evaluation_suite(corpus_path: Path = DEFAULT_CORPUS_PATH) 
     }
     eval_verdicts = _verdict_metrics(eval_results)
     overall_verdicts = _verdict_metrics(all_results)
+    agent_quality_summary = {
+        "total_missed_evidence": sum(r["agent_quality"]["missed_evidence_count"] for r in all_results),
+        "total_unsupported_findings": sum(r["agent_quality"]["unsupported_findings_count"] for r in all_results),
+        "total_timeouts": sum(r["agent_quality"]["timeout_count"] for r in all_results),
+        "total_guardrail_false_blocks": sum(r["agent_quality"]["guardrail_false_blocks"] for r in all_results),
+        "shadow_scorer_status": "deferred_xgboost_hand_weighted_baseline_retained",
+    }
 
     gates = {
         "no_label_leakage_or_split_overlap": isolation["passed"],
@@ -733,6 +800,7 @@ async def run_offline_evaluation_suite(corpus_path: Path = DEFAULT_CORPUS_PATH) 
         "answer_quality": answer_summary,
         "verdict_quality_eval_split": eval_verdicts,
         "verdict_quality_all_splits": overall_verdicts,
+        "agent_quality_summary": agent_quality_summary,
         "workflow_quality": workflow_summary,
         "model_comparison": comparison_profiles,
         "regression_gates": gates,

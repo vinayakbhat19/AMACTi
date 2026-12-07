@@ -7,7 +7,10 @@ from urllib.parse import urlparse
 from typing import Dict, Any, Callable, Optional, List
 from backend.app.config import settings
 from backend.app.orchestrator.state import InvestigationState
-from backend.app.models.schemas import InvestigationRequest, InvestigationReport, AgentEvidence, GatewaySynthesisSummary
+from backend.app.models.schemas import (
+    InvestigationRequest, InvestigationReport, AgentEvidence, GatewaySynthesisSummary,
+    ModelAdvisoryTrace, ScoringTrace, ScoreContribution
+)
 from backend.app.agents.url_agent import UrlAnalysisAgent
 from backend.app.agents.domain_agent import DomainIntelAgent
 from backend.app.agents.reputation_agent import ReputationAgent
@@ -20,6 +23,8 @@ from backend.app.agents.risk_agent import RiskAnalysisAgent
 from backend.app.services.browser_service import browser_service
 from backend.app.services.model_gateway import model_gateway
 from backend.app.services.stream_events import build_stream_event, StreamEventType
+from backend.app.services.trace_service import TraceCollector, load_vetted_replay_case, derive_replay_case_id
+from backend.app.services.telemetry_export import export_trace_to_langfuse, record_trace_prometheus_metrics
 
 logger = logging.getLogger("amacti.orchestrator")
 
@@ -55,10 +60,44 @@ class InvestigationOrchestrator:
     ) -> InvestigationReport:
         inv_started = time.perf_counter()
         investigation_id = str(uuid.uuid4())
-        raw_url = request.url.strip()
+
+        replay_case = None
+        if getattr(request, "replay_case_id", None):
+            replay_case = load_vetted_replay_case(str(request.replay_case_id))
+            if replay_case is None:
+                raise ValueError(f"Unknown replay_case_id '{request.replay_case_id}'")
+        replay_runtime_input = (replay_case or {}).get("runtime_input") if replay_case else None
+        if replay_runtime_input:
+            raw_url = str(replay_runtime_input.get("url") or request.url).strip()
+            request.replay_source = replay_runtime_input.get("replay_source") or f"amacti-replay-eval-v1#{replay_case['case_id']}"
+            request.demo_mode = False
+            if replay_frame is None and isinstance(replay_runtime_input.get("replay_frame"), dict):
+                replay_frame = replay_runtime_input.get("replay_frame")
+            if tool_timeout_seconds is None and replay_runtime_input.get("tool_timeout_seconds") is not None:
+                tool_timeout_seconds = float(replay_runtime_input["tool_timeout_seconds"])
+        else:
+            raw_url = request.url.strip()
+
         canonical_url = raw_url if raw_url.startswith(("http://", "https://")) else f"https://{raw_url}"
         request.url = canonical_url
         domain = self._extract_domain(canonical_url)
+
+        activity_mode = (
+            "replay"
+            if (request.replay_source or getattr(request, "replay_case_id", None) or replay_frame is not None)
+            else ("simulated" if (request.demo_mode or request.fixture_source or capture_fixture is not None) else "live")
+        )
+        replay_case_id = getattr(request, "replay_case_id", None) or derive_replay_case_id(request.replay_source)
+        trace_collector = TraceCollector(
+            investigation_id=investigation_id,
+            target_url=canonical_url,
+            domain=domain,
+            started_perf=inv_started,
+            activity_mode=activity_mode,
+            replay_source=request.replay_source,
+            replay_case_id=replay_case_id,
+            fixture_source=request.fixture_source,
+        )
 
         worker_limit = max(1, int(max_concurrent_workers or settings.MAX_CONCURRENT_WORKERS))
         tool_timeout_s = max(0.05, float(tool_timeout_seconds if tool_timeout_seconds is not None else settings.TOOL_TIMEOUT_SECONDS))
@@ -80,6 +119,11 @@ class InvestigationOrchestrator:
                 "demo_mode": bool(request.demo_mode),
                 "fixture_source": request.fixture_source,
                 "replay_source": request.replay_source,
+                "replay_case_id": replay_case_id,
+                "_replay_dns_snapshot": replay_runtime_input.get("dns_snapshot") if replay_runtime_input else None,
+                "_replay_reputation_snapshot": replay_runtime_input.get("reputation_snapshot") if replay_runtime_input else None,
+                "_simulate_timeout_agents": list(replay_runtime_input.get("simulate_timeout_agents") or []) if replay_runtime_input else [],
+                "_trace_collector": trace_collector,
                 "tool_timeout_seconds": tool_timeout_s,
                 "_worker_semaphore": worker_semaphore,
                 "_concurrency_tracker": concurrency_tracker,
@@ -108,6 +152,9 @@ class InvestigationOrchestrator:
             provenance: Optional[str] = None,
             message: str = "",
             progress: Optional[int] = None,
+            span_id: Optional[str] = None,
+            parent_span_id: Optional[str] = None,
+            stage: Optional[str] = None,
             payload: Optional[Dict[str, Any]] = None,
         ):
             seq_state["seq"] += 1
@@ -125,6 +172,10 @@ class InvestigationOrchestrator:
                 provenance=provenance,
                 message=message,
                 progress=progress,
+                span_id=span_id,
+                parent_span_id=parent_span_id,
+                stage=stage,
+                correlation_id=trace_collector.correlation_id,
                 payload=payload,
             )
             state["logs"].append(f"[{event_type}] {agent_name or 'Orchestrator'}: {message}")
@@ -171,8 +222,17 @@ class InvestigationOrchestrator:
             agent_name="Orchestrator",
             status="started",
             progress=5,
-            message=f"Investigation {investigation_id} started for {request.url} (domain: {domain})",
-            payload={"target_url": request.url, "domain": domain, "demo_mode": bool(request.demo_mode)},
+            span_id=trace_collector.root_span_id,
+            stage="intake",
+            message=f"Investigation {investigation_id} started for {trace_collector.sanitized_target_url} (domain: {domain})",
+            payload={
+                "target_url": trace_collector.sanitized_target_url,
+                "domain": domain,
+                "demo_mode": bool(request.demo_mode),
+                "activity_mode": activity_mode,
+                "replay_case_id": replay_case_id,
+                "correlation_id": trace_collector.correlation_id,
+            },
         )
 
         # Dependency Stage 1 (Independent Collectors running concurrently under shared semaphore & deadlines):
@@ -238,6 +298,56 @@ class InvestigationOrchestrator:
             capture_mode = dom_info.get("capture_mode") or "disabled"
             captured_at = dom_info.get("captured_at") or datetime.now(timezone.utc).isoformat()
             source_ref = dom_info.get("source_ref")
+            vis_span_id = trace_collector.get_agent_span_id("visual_analysis")
+
+            # Record browser capture guardrail evaluations
+            for g_ev in (dom_info.get("guardrail_events") or []):
+                g_rec = trace_collector.record_guardrail(
+                    agent_id="visual_analysis",
+                    policy_name=g_ev.get("policy_name", "playwright_sandbox_execution_gate"),
+                    policy_version=g_ev.get("policy_version", "1.0"),
+                    requested_action=g_ev.get("requested_action", "browser_capture"),
+                    outcome=g_ev.get("outcome", "allow"),
+                    reason_code=g_ev.get("reason_code", "POLICY_EVALUATED"),
+                    dispatched=bool(g_ev.get("dispatched", False)),
+                    sanitized_target=canonical_url,
+                    parent_id=vis_span_id,
+                )
+                await emit_stream(
+                    "guardrail_evaluated",
+                    agent_id="visual_analysis",
+                    agent_name="Visual Analysis Agent",
+                    status=g_rec.outcome,
+                    span_id=g_rec.guardrail_id,
+                    parent_span_id=vis_span_id,
+                    stage="stage_1_collectors",
+                    message=f"Guardrail {g_rec.policy_name} -> {g_rec.outcome.upper()} ({g_rec.reason_code})",
+                    payload=g_rec.model_dump(),
+                )
+
+            cap_policy = "block" if load_status in ("DISABLED", "BLOCKED") else "allow"
+            cap_err_cat = (
+                "timeout" if load_status == "TIMEOUT"
+                else ("dns_nxdomain" if dom_info.get("error_code") == "DNS_PROBE_FINISHED_NXDOMAIN"
+                      else ("policy_blocked" if load_status == "BLOCKED"
+                            else ("unconfigured" if load_status == "DISABLED"
+                                  else ("subprocess_error" if load_status == "FAILED" else None))))
+            )
+            trace_collector.record_tool_call(
+                agent_id="visual_analysis",
+                agent_name="Visual Analysis Agent",
+                tool_name="playwright_browser_capture",
+                sanitized_input={"target_url": canonical_url, "capture_mode": capture_mode},
+                policy_decision=cap_policy,
+                duration_ms=browser_ms,
+                attempts=1,
+                status="completed" if (screenshot_uri and load_status in ("SUCCESS", "FIXTURE", "REPLAY")) else str(load_status or "unavailable").lower(),
+                error_category=cap_err_cat,
+                error_summary=dom_info.get("error_message"),
+                evidence_produced=visual_ev_id,
+                parent_id=vis_span_id,
+                activity_mode="replay" if capture_mode == "replay" else ("simulated" if capture_mode == "fixture" else activity_mode),
+            )
 
             if screenshot_uri and load_status in ("SUCCESS", "FIXTURE", "REPLAY"):
                 stream_prov = "Simulated" if load_status == "FIXTURE" else "Observed"
@@ -251,6 +361,9 @@ class InvestigationOrchestrator:
                     evidence_id=visual_ev_id,
                     provenance=stream_prov,
                     progress=25,
+                    span_id=vis_span_id,
+                    parent_span_id=trace_collector.root_span_id,
+                    stage="stage_1_collectors",
                     message=f"Server browser capture available ({capture_mode}).",
                     payload={
                         "has_image": True,
@@ -260,7 +373,7 @@ class InvestigationOrchestrator:
                         "source_ref": source_ref,
                         "title": dom_info.get("title"),
                         "has_login_fields": dom_info.get("has_login_fields"),
-                        "final_url": dom_info.get("final_url"),
+                        "final_url": trace_collector.sanitized_target_url,
                         "http_status": dom_info.get("http_status"),
                         "redirect_chain": dom_info.get("redirect_chain", [])[:8],
                         "external_scripts": dom_info.get("external_scripts", 0),
@@ -281,6 +394,9 @@ class InvestigationOrchestrator:
                     evidence_id=visual_ev_id,
                     provenance="Unavailable",
                     progress=25,
+                    span_id=vis_span_id,
+                    parent_span_id=trace_collector.root_span_id,
+                    stage="stage_1_collectors",
                     message=f"Browser capture unavailable ({load_status or 'UNAVAILABLE'}).",
                     payload={
                         "has_image": False,
@@ -394,8 +510,39 @@ class InvestigationOrchestrator:
         state["context"]["impersonated_brand"] = vis_ev.raw_metrics.get("detected_brand") if vis_ev else None
         state["context"]["evidence_map"] = {k: v.model_dump() for k, v in state["evidence_map"].items()}
 
+        stage1_ids = [
+            ev.evidence_id
+            for k, ev in state["evidence_map"].items()
+            if k in ("url_analysis", "domain_intel", "reputation", "dns_infra", "threat_intel", "visual_analysis")
+            and getattr(ev, "evidence_id", None)
+        ]
+
+        async def _emit_handoff(producer: str, consumer: str, stage: str, ev_ids: List[str], shared_keys: List[str], used: bool, note: str):
+            h_rec = trace_collector.record_handoff(
+                producer_agent_id=producer,
+                consumer_agent_id=consumer,
+                stage=stage,
+                evidence_ids=ev_ids,
+                shared_state_keys=shared_keys,
+                used_by_downstream=used,
+                usage_note=note,
+            )
+            await emit_stream(
+                "agent_handoff",
+                agent_id=consumer,
+                agent_name=consumer,
+                status="used" if used else "ignored",
+                span_id=h_rec.handoff_id,
+                parent_span_id=trace_collector.root_span_id,
+                stage=stage,
+                evidence_ids=ev_ids,
+                message=f"Handoff {producer} -> {consumer}: {len(ev_ids)} evidence item(s) ({'consumed' if used else 'not consumed'})",
+                payload=h_rec.model_dump(),
+            )
+
         gateway_eval = None
         gateway_attempted = False
+        gw_start_off = trace_collector.offset_ms()
         if investigation_timed_out or _remaining_budget() <= 0.02:
             if not investigation_timed_out:
                 investigation_timed_out = True
@@ -414,6 +561,24 @@ class InvestigationOrchestrator:
                 state["context"]["evidence_map"][key] = ev.model_dump()
         else:
             # Stage 2 Step A: Episodic Memory Query (depends on Stage 1 IP/ASN/registrar/brand)
+            mem_used = bool(request.demo_mode or self.memory_agent._neo4j_driver or state["context"].get("primary_ip"))
+            for p_id, p_keys in [
+                ("dns_infra", ["primary_ip", "asn", "evidence_map"]),
+                ("domain_intel", ["registrar", "evidence_map"]),
+                ("visual_analysis", ["impersonated_brand", "evidence_map"]),
+            ]:
+                p_ev = state["evidence_map"].get(p_id)
+                if p_ev and getattr(p_ev, "evidence_id", None):
+                    await _emit_handoff(
+                        p_id,
+                        "episodic_memory",
+                        "stage_2_enrichment",
+                        [p_ev.evidence_id],
+                        p_keys,
+                        used=bool(state["context"].get("primary_ip")) if p_id == "dns_infra" else bool(request.demo_mode or self.memory_agent._neo4j_driver),
+                        note="Shared DNS IP/registrar/brand read via investigation context" if mem_used else "Neo4j inactive; partial context node only",
+                    )
+
             try:
                 mem_evidence = await asyncio.wait_for(
                     self.memory_agent.run(request.url, domain, state["context"]),
@@ -429,6 +594,7 @@ class InvestigationOrchestrator:
             if not investigation_timed_out and _remaining_budget() > 0.02:
                 gateway_attempted = True
                 gw_t0 = time.perf_counter()
+                gw_start_off = trace_collector.offset_ms(gw_t0)
                 await emit_stream(
                     "tool_started",
                     agent_id="risk_analysis",
@@ -436,21 +602,47 @@ class InvestigationOrchestrator:
                     tool="model_gateway_analyze",
                     status="running",
                     progress=76,
+                    stage="stage_2_enrichment",
                     message="Querying Model Gateway primary synthesis policy...",
                 )
                 try:
-                    gw_budget = max(0.05, min(tool_timeout_s, _remaining_budget()))
-                    gateway_eval = await asyncio.wait_for(
-                        model_gateway.analyze_threat(
-                            request.url,
-                            domain,
-                            state["context"]["evidence_map"],
-                            investigation_id=investigation_id,
-                            demo_mode=bool(request.demo_mode),
-                            run_tool_suite=False,
-                        ),
-                        timeout=gw_budget,
-                    )
+                    # Keep offline vetted replay isolated from live external LLM calls unless force_live_llm or patched for tests
+                    gw_patched = "analyze_threat" in getattr(model_gateway, "__dict__", {})
+                    if replay_runtime_input is not None and not request.force_live_llm and not gw_patched:
+                        gw_ms = round((time.perf_counter() - gw_t0) * 1000, 2)
+                        gateway_eval = {
+                            "selected_mode": model_gateway.mode,
+                            "selected_provider": "local_llm" if model_gateway.mode == "local_llm" else "heuristic" if model_gateway.mode == "heuristic" else "gemini",
+                            "actual_provider": "none",
+                            "model_used": "Unavailable",
+                            "status": "unavailable",
+                            "provenance": "Unavailable",
+                            "gateway_latency_ms": gw_ms,
+                            "ttft_ms": None,
+                            "ttft_measured": False,
+                            "usage": None,
+                            "cost_usd": None,
+                            "cost_known": False,
+                            "failure_reason": "Offline replay mode (external LLM advisory disabled)",
+                            "fallback_outcome": "offline_replay_disabled",
+                            "outputs_provided": [],
+                            "affects_verdict": False,
+                            "summary": "Offline replay executed with advisory LLM disabled; deterministic Decision Agent scorer governs verdict.",
+                            "fallback_unavailable": True,
+                        }
+                    else:
+                        gw_budget = max(0.05, min(tool_timeout_s, _remaining_budget()))
+                        gateway_eval = await asyncio.wait_for(
+                            model_gateway.analyze_threat(
+                                request.url,
+                                domain,
+                                state["context"]["evidence_map"],
+                                investigation_id=investigation_id,
+                                demo_mode=bool(request.demo_mode),
+                                run_tool_suite=False,
+                            ),
+                            timeout=gw_budget,
+                        )
                     state["context"]["model_gateway_eval"] = gateway_eval
                     state["context"]["primary_llm_synthesis"] = gateway_eval
                     gw_ms = round((time.perf_counter() - gw_t0) * 1000, 2)
@@ -466,6 +658,7 @@ class InvestigationOrchestrator:
                             duration_ms=gw_ms,
                             provenance="Unavailable",
                             progress=80,
+                            stage="stage_2_enrichment",
                             message=f"Model Gateway providers unavailable ({gw_failure or 'no provider configured'}); rule-based scorer remains authoritative.",
                             payload={"error": gw_failure or "No live LLM provider configured or reachable"},
                         )
@@ -479,6 +672,7 @@ class InvestigationOrchestrator:
                             duration_ms=gw_ms,
                             provenance=(gateway_eval or {}).get("provenance", "Inferred"),
                             progress=80,
+                            stage="stage_2_enrichment",
                             message=f"Model Gateway degraded via {(gateway_eval or {}).get('model_used', 'fallback')} ({gw_failure or 'primary fallback'})",
                             payload={"fallback_outcome": (gateway_eval or {}).get("fallback_outcome"), "failure_reason": gw_failure},
                         )
@@ -492,6 +686,7 @@ class InvestigationOrchestrator:
                             duration_ms=gw_ms,
                             provenance=(gateway_eval or {}).get("provenance", "Inferred"),
                             progress=80,
+                            stage="stage_2_enrichment",
                             message=f"Model Gateway finished via {(gateway_eval or {}).get('model_used', 'gateway')}",
                         )
                 except asyncio.CancelledError:
@@ -506,6 +701,11 @@ class InvestigationOrchestrator:
                         "status": "unavailable",
                         "provenance": "Unavailable",
                         "gateway_latency_ms": gw_ms,
+                        "ttft_ms": None,
+                        "ttft_measured": False,
+                        "usage": None,
+                        "cost_usd": None,
+                        "cost_known": False,
                         "failure_reason": f"Gateway call timed out after {gw_ms:.0f}ms",
                         "fallback_outcome": "timed_out",
                         "outputs_provided": [],
@@ -524,6 +724,7 @@ class InvestigationOrchestrator:
                         duration_ms=gw_ms,
                         provenance="Unavailable",
                         progress=80,
+                        stage="stage_2_enrichment",
                         message="Model Gateway timed out; continuing with rule-based scorer.",
                         payload={"error": "timed_out"},
                     )
@@ -539,6 +740,11 @@ class InvestigationOrchestrator:
                         "status": "unavailable",
                         "provenance": "Unavailable",
                         "gateway_latency_ms": gw_ms,
+                        "ttft_ms": None,
+                        "ttft_measured": False,
+                        "usage": None,
+                        "cost_usd": None,
+                        "cost_known": False,
                         "failure_reason": err_str,
                         "fallback_outcome": "gateway_error",
                         "outputs_provided": [],
@@ -557,11 +763,22 @@ class InvestigationOrchestrator:
                         duration_ms=gw_ms,
                         provenance="Unavailable",
                         progress=80,
+                        stage="stage_2_enrichment",
                         message=f"Model Gateway error: {err_str}",
                         payload={"error": err_str},
                     )
             else:
                 state["context"]["primary_llm_synthesis"] = None
+
+            await _emit_handoff(
+                "stage_1_collectors",
+                "debate_verification",
+                "stage_2_enrichment",
+                stage1_ids,
+                ["evidence_map", "primary_llm_synthesis"],
+                used=True,
+                note="Debate tribunal reads Stage-1 evidence_map and optional primary_llm_synthesis",
+            )
 
             # Stage 2 Step C: Adversarial Debate Verification (reuses primary synthesis without a second LLM call)
             if investigation_timed_out or _remaining_budget() <= 0.02:
@@ -579,8 +796,10 @@ class InvestigationOrchestrator:
             state["context"]["evidence_map"]["debate_verification"] = deb_evidence.model_dump()
 
         # Stage 3: Final Risk Correlation (preserves all completed & partial results)
+        score_start_off = trace_collector.offset_ms()
         risk_evidence = await self.risk_agent.run(request.url, domain, state["context"])
         state["evidence_map"]["risk_analysis"] = risk_evidence
+        score_end_off = trace_collector.offset_ms()
 
         # Build final report
         final_report = self.risk_agent.build_final_report(
@@ -592,6 +811,8 @@ class InvestigationOrchestrator:
             demo_mode=bool(request.demo_mode)
         )
         final_report.dom_data = state["context"].get("dom_data", {})
+        final_report.correlation_id = trace_collector.correlation_id
+
         gw = gateway_eval if isinstance(gateway_eval, dict) else {}
         if not gw:
             final_report.gateway_summary = GatewaySynthesisSummary(
@@ -606,6 +827,11 @@ class InvestigationOrchestrator:
                 status="unavailable",
                 provenance="Unavailable",
                 latency_ms=None,
+                ttft_ms=None,
+                ttft_measured=False,
+                usage=None,
+                cost_usd=None,
+                cost_known=False,
                 failure_reason=(
                     f"Skipped due to investigation deadline ({inv_timeout_s:.2f}s)"
                     if investigation_timed_out
@@ -625,8 +851,15 @@ class InvestigationOrchestrator:
                 actual_provider=gw.get("actual_provider", "none"),
                 model_used=gw.get("model_used", "Unavailable"),
                 status=gw.get("status", "unavailable"),
+                dispatched=bool(gw.get("dispatched", False)),
+                response_status=gw.get("response_status"),
                 provenance=gw.get("provenance", "Unavailable"),
                 latency_ms=gw.get("gateway_latency_ms"),
+                ttft_ms=gw.get("ttft_ms"),
+                ttft_measured=bool(gw.get("ttft_measured", False)),
+                usage=gw.get("usage"),
+                cost_usd=gw.get("cost_usd"),
+                cost_known=bool(gw.get("cost_known", False)),
                 failure_reason=gw.get("failure_reason"),
                 fallback_outcome=gw.get("fallback_outcome", "no_provider_succeeded"),
                 outputs_provided=list(gw.get("outputs_provided") or []),
@@ -635,6 +868,162 @@ class InvestigationOrchestrator:
                 advisory_risk_score=gw.get("risk_score"),
                 summary=str(gw.get("summary") or ""),
             )
+
+        gw_sum = final_report.gateway_summary
+        usage_dict = gw_sum.usage if isinstance(gw_sum.usage, dict) else {}
+        adv_trace = ModelAdvisoryTrace(
+            span_id=f"span:{investigation_id}:model_advisory",
+            parent_id=trace_collector.root_span_id,
+            selected_provider=gw_sum.selected_provider,
+            actual_provider=gw_sum.actual_provider,
+            model_id=gw_sum.model_used,
+            status=gw_sum.status,
+            dispatched=gw_sum.dispatched,
+            response_status=gw_sum.response_status,
+            fallback_outcome=gw_sum.fallback_outcome,
+            failure_reason=gw_sum.failure_reason,
+            latency_ms=gw_sum.latency_ms,
+            ttft_ms=gw_sum.ttft_ms,
+            ttft_measured=gw_sum.ttft_measured,
+            prompt_tokens=usage_dict.get("prompt_tokens"),
+            completion_tokens=usage_dict.get("completion_tokens"),
+            total_tokens=usage_dict.get("total_tokens"),
+            cost_usd=gw_sum.cost_usd,
+            cost_known=gw_sum.cost_known,
+            affects_verdict=gw_sum.affects_verdict,
+            advisory_verdict=gw_sum.advisory_verdict,
+            advisory_risk_score=gw_sum.advisory_risk_score,
+            started_offset_ms=gw_start_off,
+            ended_offset_ms=round(gw_start_off + float(gw_sum.latency_ms or 0.0), 2),
+        )
+        trace_collector.set_model_advisory(adv_trace)
+        await emit_stream(
+            "model_advisory_completed",
+            agent_id="risk_analysis",
+            agent_name="Model Gateway",
+            tool="model_gateway_analyze",
+            status=adv_trace.status,
+            duration_ms=adv_trace.latency_ms,
+            span_id=adv_trace.span_id,
+            parent_span_id=trace_collector.root_span_id,
+            stage="stage_2_enrichment",
+            progress=86,
+            message=f"Advisory {adv_trace.actual_provider} ({adv_trace.model_id}): {adv_trace.status}",
+            payload=adv_trace.model_dump(),
+        )
+
+        # Record guardrails for advisory isolation and verdict sufficiency gate
+        iso_guard = trace_collector.record_guardrail(
+            agent_id="risk_analysis",
+            policy_name="advisory_verdict_isolation_guardrail",
+            policy_version="1.0",
+            requested_action="isolate_advisory_from_verdict",
+            outcome="allow",
+            reason_code="ADVISORY_ISOLATED_FROM_VERDICT",
+            dispatched=True,
+            sanitized_target=canonical_url,
+        )
+        await emit_stream(
+            "guardrail_evaluated",
+            agent_id="risk_analysis",
+            agent_name="Decision Agent & Risk Synthesis Arbiter",
+            status=iso_guard.outcome,
+            span_id=iso_guard.guardrail_id,
+            parent_span_id=trace_collector.get_agent_span_id("risk_analysis"),
+            stage="stage_3_scoring",
+            message=f"Guardrail {iso_guard.policy_name} -> {iso_guard.outcome.upper()} ({iso_guard.reason_code})",
+            payload=iso_guard.model_dump(),
+        )
+
+        eq_data = final_report.evidence_quality or {}
+        is_insuff = final_report.overall_verdict == "INSUFFICIENT_EVIDENCE"
+        has_contra = bool(eq_data.get("contradictions"))
+        gate_reason = (
+            "CONTRADICTORY_SIGNALS_REVIEW"
+            if (is_insuff and has_contra)
+            else ("DOMAIN_NOT_PRESENT_NXDOMAIN" if eq_data.get("site_presence") == "DOMAIN_NOT_PRESENT" and is_insuff
+                  else ("INSUFFICIENT_SIGNAL_COVERAGE" if is_insuff else "SUFFICIENT_EVIDENCE_ALLOWED"))
+        )
+        suff_guard = trace_collector.record_guardrail(
+            agent_id="risk_analysis",
+            policy_name="verdict_evidence_sufficiency_gate",
+            policy_version="1.0",
+            requested_action="issue_final_verdict",
+            outcome="review" if is_insuff else "allow",
+            reason_code=gate_reason,
+            dispatched=True,
+            sanitized_target=canonical_url,
+        )
+        await emit_stream(
+            "guardrail_evaluated",
+            agent_id="risk_analysis",
+            agent_name="Decision Agent & Risk Synthesis Arbiter",
+            status=suff_guard.outcome,
+            span_id=suff_guard.guardrail_id,
+            parent_span_id=trace_collector.get_agent_span_id("risk_analysis"),
+            stage="stage_3_scoring",
+            message=f"Guardrail {suff_guard.policy_name} -> {suff_guard.outcome.upper()} ({suff_guard.reason_code})",
+            payload=suff_guard.model_dump(),
+        )
+
+        # Record actual Stage 1+2 -> Stage 3 handoffs showing which evidence items affected the final score
+        breakdown = (final_report.decision_matrix or {}).get("weights_breakdown") or []
+        used_agent_ids = {
+            item.get("evidence_agent_id")
+            for item in breakdown
+            if (item.get("weight_pct") or 0) > 0 and item.get("evidence_agent_id")
+        }
+        for up_key in ("url_analysis", "domain_intel", "reputation", "dns_infra", "threat_intel", "visual_analysis", "episodic_memory", "debate_verification"):
+            up_ev = state["evidence_map"].get(up_key)
+            if not up_ev or not getattr(up_ev, "evidence_id", None):
+                continue
+            was_used = up_key in used_agent_ids
+            note = (
+                f"Weighted in SCORE_MATRIX_V1 ({up_ev.provenance}, status={up_ev.status})"
+                if was_used
+                else f"Read by scorer but excluded from score weight (provenance={up_ev.provenance}, status={up_ev.status})"
+            )
+            await _emit_handoff(
+                up_key,
+                "risk_analysis",
+                "stage_3_scoring",
+                [up_ev.evidence_id],
+                ["evidence_map"],
+                used=was_used,
+                note=note,
+            )
+
+        score_exp = final_report.score_explanation
+        scoring_trace = ScoringTrace(
+            span_id=f"span:{investigation_id}:scoring",
+            parent_id=trace_collector.get_agent_span_id("risk_analysis"),
+            scorer_version=(final_report.decision_matrix or {}).get("scorer_version", "SCORE_MATRIX_V1"),
+            scorer_type="deterministic_weighted_rules",
+            evidence_used=[ev.evidence_id for k, ev in state["evidence_map"].items() if k != "risk_analysis" and getattr(ev, "evidence_id", None)],
+            contributions=list(score_exp.contributions) if score_exp else [],
+            evidence_sufficiency=dict(eq_data),
+            final_verdict=final_report.overall_verdict,
+            final_score=final_report.risk_score,
+            risk_tier=final_report.risk_tier,
+            duration_ms=round(float(risk_evidence.execution_time_ms), 2),
+            started_offset_ms=score_start_off,
+            ended_offset_ms=score_end_off,
+        )
+        trace_collector.set_scoring(scoring_trace)
+        await emit_stream(
+            "scorer_completed",
+            agent_id="risk_analysis",
+            agent_name="Decision Agent & Risk Synthesis Arbiter",
+            tool="risk_matrix_correlation",
+            status="completed",
+            duration_ms=scoring_trace.duration_ms,
+            span_id=scoring_trace.span_id,
+            parent_span_id=scoring_trace.parent_id,
+            stage="stage_3_scoring",
+            progress=94,
+            message=f"Scorer {scoring_trace.scorer_version} finished: {final_report.overall_verdict} ({final_report.risk_score}/100)",
+            payload=scoring_trace.model_dump(),
+        )
 
         total_duration_ms = round((time.perf_counter() - inv_started) * 1000, 2)
         agent_timings_ms = {
@@ -687,7 +1076,20 @@ class InvestigationOrchestrator:
                 "worker_windows": worker_timings,
             },
         }
+        final_report.trace = trace_collector.build_trace(
+            overall_verdict=final_report.overall_verdict,
+            risk_score=final_report.risk_score,
+            risk_tier=final_report.risk_tier,
+            evidence_sufficiency=final_report.evidence_quality,
+            elapsed_ms=total_duration_ms,
+        )
         state["report"] = final_report
+
+        try:
+            record_trace_prometheus_metrics(final_report.trace)
+            await export_trace_to_langfuse(final_report.trace)
+        except Exception as obs_err:
+            logger.debug(f"Telemetry export skipped: {obs_err}")
 
         await emit_stream(
             "score_updated",

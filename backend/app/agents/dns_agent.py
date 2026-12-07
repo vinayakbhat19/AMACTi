@@ -152,20 +152,50 @@ class DnsInfrastructureAgent(BaseAgent):
             "icicibank.com", "github.com", "microsoft.com", "gov.in", "nic.in", "wikipedia.org"
         ])
 
-        # 1. Real DNS resolution probe
+        # 1. Real DNS resolution probe (or vetted offline replay snapshot)
+        import time as _time
+        trace_collector = context.get("_trace_collector")
+        inv_id = context.get("investigation_id")
+        ev_id = f"ev:{inv_id}:{self.agent_id}" if inv_id else f"ev:{self.agent_id}"
+        replay_dns = context.get("_replay_dns_snapshot")
+
         resolved_ips: List[str] = []
         dns_resolvable = False
         dns_error_msg = ""
-        try:
-            addr_info = socket.getaddrinfo(clean_domain, None, proto=socket.IPPROTO_TCP)
-            resolved_ips = list(set([item[4][0] for item in addr_info if item and item[4]]))
-            dns_resolvable = len(resolved_ips) > 0
-        except socket.gaierror as e:
-            dns_error_msg = f"DNS_PROBE_FINISHED_NXDOMAIN ({e.strerror or 'Name or service not known'})"
-            dns_resolvable = False
-        except Exception as e:
-            dns_error_msg = str(e)
-            dns_resolvable = False
+        dns_t0 = _time.perf_counter()
+        if isinstance(replay_dns, dict):
+            import asyncio as _asyncio
+            await _asyncio.sleep(0.001)
+            dns_resolvable = bool(replay_dns.get("resolvable"))
+            resolved_ips = list(replay_dns.get("ips") or [])
+            if not dns_resolvable:
+                dns_error_msg = "DNS_PROBE_FINISHED_NXDOMAIN (Offline replay NXDOMAIN)"
+        else:
+            try:
+                addr_info = socket.getaddrinfo(clean_domain, None, proto=socket.IPPROTO_TCP)
+                resolved_ips = list(set([item[4][0] for item in addr_info if item and item[4]]))
+                dns_resolvable = len(resolved_ips) > 0
+            except socket.gaierror as e:
+                dns_error_msg = f"DNS_PROBE_FINISHED_NXDOMAIN ({e.strerror or 'Name or service not known'})"
+                dns_resolvable = False
+            except Exception as e:
+                dns_error_msg = str(e)
+                dns_resolvable = False
+        dns_ms = round((_time.perf_counter() - dns_t0) * 1000, 2)
+        if trace_collector is not None:
+            trace_collector.record_tool_call(
+                agent_id=self.agent_id,
+                agent_name=self.agent_name,
+                tool_name="socket_dns_lookup",
+                sanitized_input={"domain": clean_domain, "mode": "replay_snapshot" if isinstance(replay_dns, dict) else "live_socket"},
+                policy_decision="allow",
+                duration_ms=dns_ms,
+                attempts=1,
+                status="completed" if dns_resolvable else "failed",
+                error_category=None if dns_resolvable else "dns_nxdomain",
+                error_summary=dns_error_msg or None,
+                evidence_produced=ev_id,
+            )
 
         # 2. Port & TLS Reachability Probing
         ports_tested = [80, 443]
@@ -179,34 +209,73 @@ class DnsInfrastructureAgent(BaseAgent):
             primary_ip = ipv4_ips[0] if ipv4_ips else resolved_ips[0]
             sock_family = socket.AF_INET if ":" not in primary_ip else socket.AF_INET6
 
-            for p in ports_tested:
-                s = socket.socket(sock_family, socket.SOCK_STREAM)
-                s.settimeout(1.5)
-                try:
-                    res = s.connect_ex((primary_ip, p))
-                    if res == 0:
-                        open_ports.append(p)
-                except Exception:
-                    pass
-                finally:
-                    s.close()
+            ports_t0 = _time.perf_counter()
+            if isinstance(replay_dns, dict):
+                open_ports = [int(p) for p in (replay_dns.get("open_ports") or []) if int(p) in ports_tested]
+            else:
+                for p in ports_tested:
+                    s = socket.socket(sock_family, socket.SOCK_STREAM)
+                    s.settimeout(1.5)
+                    try:
+                        res = s.connect_ex((primary_ip, p))
+                        if res == 0:
+                            open_ports.append(p)
+                    except Exception:
+                        pass
+                    finally:
+                        s.close()
+            if trace_collector is not None:
+                trace_collector.record_tool_call(
+                    agent_id=self.agent_id,
+                    agent_name=self.agent_name,
+                    tool_name="socket_tcp_ports",
+                    sanitized_input={"primary_ip": primary_ip, "ports": ports_tested},
+                    policy_decision="allow",
+                    execution_kind="replay" if isinstance(replay_dns, dict) else "external",
+                    duration_ms=round((_time.perf_counter() - ports_t0) * 1000, 2),
+                    attempts=len(ports_tested),
+                    status="completed",
+                    error_category=None,
+                    evidence_produced=ev_id,
+                )
 
             # Test TLS on 443
-            try:
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                with socket.create_connection((clean_domain, 443), timeout=2.5) as sock:
-                    with ctx.wrap_socket(sock, server_hostname=clean_domain) as ssock:
-                        cert = ssock.getpeercert(binary_form=False)
-                        tls_valid = True
-                        if 443 not in open_ports:
-                            open_ports.append(443)
-                        if cert:
-                            sub = cert.get("subject", ())
-                            tls_subject = str(sub)
-            except Exception:
-                tls_valid = False
+            tls_t0 = _time.perf_counter()
+            if isinstance(replay_dns, dict):
+                tls_valid = bool(replay_dns.get("tls_valid"))
+                if tls_valid:
+                    tls_subject = f"CN={clean_domain}"
+            else:
+                try:
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    with socket.create_connection((clean_domain, 443), timeout=2.5) as sock:
+                        with ctx.wrap_socket(sock, server_hostname=clean_domain) as ssock:
+                            cert = ssock.getpeercert(binary_form=False)
+                            tls_valid = True
+                            if 443 not in open_ports:
+                                open_ports.append(443)
+                            if cert:
+                                sub = cert.get("subject", ())
+                                tls_subject = str(sub)
+                except Exception:
+                    tls_valid = False
+            if trace_collector is not None:
+                trace_collector.record_tool_call(
+                    agent_id=self.agent_id,
+                    agent_name=self.agent_name,
+                    tool_name="socket_tls_handshake",
+                    sanitized_input={"domain": clean_domain, "port": 443},
+                    policy_decision="allow",
+                    execution_kind="replay" if isinstance(replay_dns, dict) else "external",
+                    duration_ms=round((_time.perf_counter() - tls_t0) * 1000, 2),
+                    attempts=1,
+                    status="completed" if tls_valid else "failed",
+                    error_category=None if tls_valid else "tls_unavailable",
+                    error_summary=None if tls_valid else "Port 443 TLS handshake unsuccessful",
+                    evidence_produced=ev_id,
+                )
         else:
             primary_ip = "0.0.0.0"
 

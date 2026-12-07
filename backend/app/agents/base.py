@@ -191,6 +191,36 @@ class BaseAgent(ABC):
         demo_mode = bool(context.get("demo_mode", False))
         stream_emit = context.get("_stream_emit")
         tool_name = AGENT_DEFAULT_TOOL_MAP.get(self.agent_id, self.agent_id)
+        trace_collector = context.get("_trace_collector")
+        stage_name = (
+            "stage_3_scoring"
+            if self.agent_id == "risk_analysis"
+            else (
+                "stage_2_enrichment"
+                if self.agent_id in ("episodic_memory", "debate_verification")
+                else "stage_1_collectors"
+            )
+        )
+        upstream_input_ids = self._collect_linked_evidence_ids(stable_id, context)[1:]
+        activity_mode = (
+            "replay"
+            if replay_source
+            else ("simulated" if (demo_mode or fixture_source) else "live")
+        )
+        agent_span_id = (
+            trace_collector.start_agent(
+                agent_id=self.agent_id,
+                agent_name=self.agent_name,
+                stage=stage_name,
+                queue_time_ms=queue_wait_ms,
+                input_evidence_ids=upstream_input_ids,
+                activity_mode=activity_mode,
+            )
+            if trace_collector is not None
+            else f"span:{inv_id or 'local'}:agent:{self.agent_id}"
+        )
+        root_span_id = trace_collector.root_span_id if trace_collector is not None else None
+        tool_call_ids_before = len(trace_collector._tool_calls) if trace_collector is not None else 0
 
         tracker = context.get("_concurrency_tracker")
         if isinstance(tracker, dict):
@@ -200,6 +230,10 @@ class BaseAgent(ABC):
         async def _safe_stream(event_type: str, **kwargs):
             if stream_emit:
                 try:
+                    kwargs.setdefault("span_id", agent_span_id)
+                    if root_span_id:
+                        kwargs.setdefault("parent_span_id", root_span_id)
+                    kwargs.setdefault("stage", stage_name)
                     await stream_emit(
                         event_type,
                         agent_id=self.agent_id,
@@ -228,9 +262,17 @@ class BaseAgent(ABC):
 
         await _safe_stream("agent_started", status="running", message=f"{self.agent_name} started.")
         await _safe_stream("tool_started", tool=tool_name, status="running", message=f"Running {tool_name}...")
+        analyze_started_offset = trace_collector.offset_ms() if trace_collector is not None else 0.0
+        simulate_timeout_agents = set(context.get("_simulate_timeout_agents") or ())
+
+        async def _run_with_optional_timeout_sim():
+            if self.agent_id in simulate_timeout_agents:
+                wait_s = (float(tool_timeout) + 0.15) if isinstance(tool_timeout, (int, float)) and tool_timeout > 0 else 0.5
+                await asyncio.sleep(wait_s)
+            return await self.analyze(target_url, domain, context)
 
         try:
-            coro = self.analyze(target_url, domain, context)
+            coro = _run_with_optional_timeout_sim()
             if isinstance(tool_timeout, (int, float)) and tool_timeout > 0:
                 evidence = await asyncio.wait_for(coro, timeout=float(tool_timeout))
             else:
@@ -282,6 +324,24 @@ class BaseAgent(ABC):
 
             if evidence.status in ("timed_out", "failed") or evidence.provenance == "Unavailable":
                 tool_status = evidence.status if evidence.status in ("timed_out", "failed") else "unavailable"
+                if trace_collector is not None and len(trace_collector._tool_calls) == tool_call_ids_before:
+                    trace_collector.record_tool_call(
+                        agent_id=self.agent_id,
+                        agent_name=self.agent_name,
+                        tool_name=tool_name,
+                        sanitized_input={"target_url": target_url, "domain": domain},
+                        policy_decision="allow",
+                        execution_kind="local" if self.agent_id in ("url_analysis", "threat_intel", "risk_analysis") else None,
+                        started_offset_ms=analyze_started_offset,
+                        duration_ms=evidence.execution_time_ms,
+                        attempts=1,
+                        status=tool_status,
+                        error_category="timeout" if tool_status == "timed_out" else ("unconfigured" if tool_status == "unavailable" else "error"),
+                        error_summary=evidence.findings[0] if evidence.findings else tool_status,
+                        evidence_produced=evidence.evidence_id,
+                        parent_id=agent_span_id,
+                        activity_mode="simulated" if evidence.provenance == "Simulated" else activity_mode,
+                    )
                 await _safe_stream(
                     "tool_failed",
                     tool=tool_name,
@@ -293,6 +353,23 @@ class BaseAgent(ABC):
                     payload={"error": evidence.findings[0] if evidence.findings else tool_status},
                 )
             else:
+                if trace_collector is not None and len(trace_collector._tool_calls) == tool_call_ids_before:
+                    trace_collector.record_tool_call(
+                        agent_id=self.agent_id,
+                        agent_name=self.agent_name,
+                        tool_name=tool_name,
+                        sanitized_input={"target_url": target_url, "domain": domain},
+                        policy_decision="allow",
+                        execution_kind="local" if self.agent_id in ("url_analysis", "threat_intel", "risk_analysis") else None,
+                        started_offset_ms=analyze_started_offset,
+                        duration_ms=evidence.execution_time_ms,
+                        attempts=1,
+                        status=evidence.status,
+                        error_category=None,
+                        evidence_produced=evidence.evidence_id,
+                        parent_id=agent_span_id,
+                        activity_mode="simulated" if evidence.provenance == "Simulated" else activity_mode,
+                    )
                 await _safe_stream(
                     "tool_completed",
                     tool=tool_name,
@@ -301,6 +378,16 @@ class BaseAgent(ABC):
                     evidence_id=evidence.evidence_id,
                     provenance=evidence.provenance,
                     message=f"{tool_name} finished ({evidence.status})",
+                )
+
+            if trace_collector is not None:
+                trace_collector.finish_agent(
+                    agent_id=self.agent_id,
+                    status=evidence.status,
+                    provenance=evidence.provenance,
+                    duration_ms=evidence.execution_time_ms,
+                    output_evidence_id=evidence.evidence_id,
+                    activity_mode="simulated" if evidence.provenance == "Simulated" else activity_mode,
                 )
 
             await _safe_stream(
@@ -338,6 +425,13 @@ class BaseAgent(ABC):
             _record_window(evidence.status)
             return evidence
         except asyncio.CancelledError:
+            if trace_collector is not None:
+                trace_collector.finish_agent(
+                    agent_id=self.agent_id,
+                    status="cancelled",
+                    provenance="Unavailable",
+                    duration_ms=round((time.time() - start_time) * 1000, 2),
+                )
             _record_window("cancelled")
             raise
         except asyncio.TimeoutError as e:
@@ -360,6 +454,31 @@ class BaseAgent(ABC):
             )
             ev.structured_summary = self._build_structured_summary(ev, context)
             ev.summary = self._format_concise_summary(ev.structured_summary)
+            if trace_collector is not None:
+                trace_collector.record_tool_call(
+                    agent_id=self.agent_id,
+                    agent_name=self.agent_name,
+                    tool_name=tool_name,
+                    sanitized_input={"target_url": target_url, "domain": domain},
+                    policy_decision="allow",
+                    started_offset_ms=analyze_started_offset,
+                    duration_ms=ev.execution_time_ms,
+                    attempts=1,
+                    status="timed_out",
+                    error_category="timeout",
+                    error_summary=ev.findings[0],
+                    evidence_produced=ev.evidence_id,
+                    parent_id=agent_span_id,
+                    activity_mode=activity_mode,
+                )
+                trace_collector.finish_agent(
+                    agent_id=self.agent_id,
+                    status="timed_out",
+                    provenance="Unavailable",
+                    duration_ms=ev.execution_time_ms,
+                    output_evidence_id=ev.evidence_id,
+                    activity_mode=activity_mode,
+                )
             await _safe_stream(
                 "tool_failed",
                 tool=tool_name,
@@ -424,6 +543,31 @@ class BaseAgent(ABC):
             )
             ev.structured_summary = self._build_structured_summary(ev, context)
             ev.summary = self._format_concise_summary(ev.structured_summary)
+            if trace_collector is not None:
+                trace_collector.record_tool_call(
+                    agent_id=self.agent_id,
+                    agent_name=self.agent_name,
+                    tool_name=tool_name,
+                    sanitized_input={"target_url": target_url, "domain": domain},
+                    policy_decision="allow",
+                    started_offset_ms=analyze_started_offset,
+                    duration_ms=ev.execution_time_ms,
+                    attempts=1,
+                    status="failed",
+                    error_category="exception",
+                    error_summary=ev.findings[0],
+                    evidence_produced=ev.evidence_id,
+                    parent_id=agent_span_id,
+                    activity_mode=activity_mode,
+                )
+                trace_collector.finish_agent(
+                    agent_id=self.agent_id,
+                    status="failed",
+                    provenance="Unavailable",
+                    duration_ms=ev.execution_time_ms,
+                    output_evidence_id=ev.evidence_id,
+                    activity_mode=activity_mode,
+                )
             await _safe_stream(
                 "tool_failed",
                 tool=tool_name,

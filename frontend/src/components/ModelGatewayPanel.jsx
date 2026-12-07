@@ -19,7 +19,7 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
   const [ollamaStatus, setOllamaStatus] = useState('checking'); // 'connected' | 'empty' | 'auth_required' | 'checking'
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState(false);
-  const [authTokenInput, setAuthTokenInput] = useState(() => getAuthToken());
+  const [authTokenInput, setAuthTokenInput] = useState('');
   const [hasStoredToken, setHasStoredToken] = useState(() => Boolean(getAuthToken()));
   const [authNotice, setAuthNotice] = useState('');
   const [actionError, setActionError] = useState('');
@@ -27,6 +27,7 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
   // Gemini API Key form state
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [keySavedMessage, setKeySavedMessage] = useState('');
+  const [keyErrorMessage, setKeyErrorMessage] = useState('');
 
   // Tool-calling verification test state
   const [testUrl, setTestUrl] = useState('https://secure-login.update-paypal.com/verify');
@@ -87,6 +88,7 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
     e.preventDefault();
     const cleaned = authTokenInput.trim();
     setAuthToken(cleaned);
+    setAuthTokenInput('');
     setHasStoredToken(Boolean(cleaned));
     setActionError('');
     setAuthNotice('');
@@ -112,14 +114,15 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
   const handleSaveGeminiKey = async (e) => {
     e.preventDefault();
     if (!geminiKeyInput.trim()) return;
+    setKeyErrorMessage('');
     try {
       await saveGeminiKey(geminiKeyInput.trim());
-      setKeySavedMessage('Gemini API key applied in memory for this session (not written to .env).');
+      setKeySavedMessage('Configured in server memory (field cleared; key never echoed or persisted to .env).');
       setGeminiKeyInput('');
       await loadMetrics();
       setTimeout(() => setKeySavedMessage(''), 4000);
     } catch (err) {
-      alert('Error saving Gemini key: ' + err.message);
+      setKeyErrorMessage(err.message);
     }
   };
 
@@ -193,7 +196,7 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
             type="password"
             value={authTokenInput}
             onChange={(e) => setAuthTokenInput(e.target.value)}
-            placeholder="Paste AMACTI_ADMIN_TOKEN or AMACTI_API_TOKEN (stored in sessionStorage only)"
+            placeholder="Paste AMACTI_ADMIN_TOKEN or AMACTI_API_TOKEN (held in memory only)"
             className="flex-1 min-w-[240px] px-3 py-1.5 bg-[var(--cream)] text-ink font-mono text-xs rounded-lg border-2 border-ink shadow-[2px_2px_0_var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--teal)]"
           />
           <button type="submit" className="btn btn-primary text-xs py-1.5 px-3">
@@ -216,8 +219,18 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
               <KeyRound className="w-4 h-4 text-[var(--teal)]" />
               <span className="text-xs font-black uppercase text-ink">Google Gemini API Key</span>
             </div>
-            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${metrics?.gemini_available ? 'bg-[var(--green)] text-white' : 'bg-[var(--amber)] text-ink'}`}>
-              {metrics?.gemini_available ? '● KEY ACTIVE' : 'PENDING API KEY'}
+            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border border-ink ${
+              metrics?.gemini_verified
+                ? 'bg-[var(--green)] text-white'
+                : (metrics?.gemini_configured || metrics?.gemini_available)
+                ? 'bg-[var(--teal)] text-white'
+                : 'bg-[var(--amber)] text-ink'
+            }`}>
+              {metrics?.gemini_verified
+                ? '● Configured · Live Verified'
+                : (metrics?.gemini_configured || metrics?.gemini_available)
+                ? '● Configured (Unverified)'
+                : 'Not Configured'}
             </span>
           </div>
 
@@ -242,6 +255,11 @@ export default function ModelGatewayPanel({ onSwitchMode, onAuthUpdated, initial
             <div className="text-xs font-black text-[var(--green)] flex items-center gap-1">
               <Check className="w-3.5 h-3.5" />
               {keySavedMessage}
+            </div>
+          )}
+          {keyErrorMessage && (
+            <div className="text-xs font-bold text-[var(--crimson)]">
+              {keyErrorMessage}
             </div>
           )}
         </div>

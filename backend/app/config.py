@@ -12,12 +12,15 @@ class Settings(BaseSettings):
     PORT: int = 8000
     HOST: str = "0.0.0.0"
 
-    # LLM Configuration (Google Gemini as Primary, Local LLM as Fallback)
+    # LLM Configuration (Google Gemini as Primary, Local LLM as Fallback, Optional OpenRouter)
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    OPENROUTER_API_KEY: Optional[str] = None
+    OPENROUTER_MODEL: str = "google/gemini-2.5-flash"
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     LOCAL_LLM_URL: str = "http://127.0.0.1:11434/v1"
     LOCAL_LLM_MODEL: str = "llama3.1:8b"
-    MODEL_GATEWAY_MODE: str = "auto"  # 'auto', 'gemini', 'local_llm', 'heuristic'
+    MODEL_GATEWAY_MODE: str = "auto"  # 'auto', 'gemini', 'openrouter', 'local_llm', 'heuristic'
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_MODEL: str = "gpt-4o"
     VIRUSTOTAL_API_KEY: Optional[str] = None
@@ -55,5 +58,13 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_WORKERS: int = 4
     TOOL_TIMEOUT_SECONDS: float = 15.0
     INVESTIGATION_TIMEOUT_SECONDS: float = 45.0
+
+    # Optional Observability Export (Prometheus, Grafana, Langfuse)
+    ENABLE_PROMETHEUS_METRICS: bool = True
+    ENABLE_LANGFUSE_EXPORT: bool = False
+    LANGFUSE_HOST: Optional[str] = None
+    LANGFUSE_PUBLIC_KEY: Optional[str] = None
+    LANGFUSE_SECRET_KEY: Optional[str] = None
+    GRAFANA_DASHBOARD_URL: Optional[str] = None
 
 settings = Settings()
