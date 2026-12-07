@@ -118,3 +118,177 @@ Traditional URL and phishing scanners suffer from three operational gaps:
 | **Grafana Dashboard** | `http://localhost:3001/d/amacti-obs-v1/amacti-investigation-agent-observability` | Latency p50/p95, tool errors/timeouts, guardrails, sufficiency |
 | **Langfuse (Self-Hosted)** | `http://localhost:3002` | Correlated investigation, agent, tool, guardrail, & LLM spans |
 | **Neo4j Browser** | `http://localhost:7474` (`bolt://localhost:7687`) | Episodic threat graph (`neo4j` / `amacti123`) |
+
+---
+
+## 6. Architecture, Workflow, State, Sequence & Data Diagrams
+
+### 6.1 High-Level System Architecture
+
+```mermaid
+flowchart TB
+  User["Analyst / Admin Browser"] -->|"REST + WebSocket (Bearer / In-Memory Token)"| UI["React 18 + Vite Dashboard (:3000)"]
+  UI -->|"/api/* + /ws/investigate"| API["FastAPI Backend (:8000)"]
+
+  subgraph Orchestration["Asyncio Multi-Agent Orchestrator"]
+    Stage1["Stage 1: Parallel Collectors (url, domain, dns, reputation, threat_intel, visual)"]
+    Stage2["Stage 2: Enrichment & Advisory (episodic_memory, debate, ModelGateway)"]
+    Stage3["Stage 3: Deterministic Scorer (RiskAnalysisAgent / SCORE_MATRIX_V1)"]
+    Stage1 --> Stage2 --> Stage3
+  end
+
+  API --> Orchestration
+  Stage1 -->|"Isolated Subprocess"| PW["Playwright Chromium Worker"]
+  Stage1 -->|"Live Network / Replay"| ExtNet["DNS / TCP / TLS / RDAP / VirusTotal"]
+  Stage2 -->|"Primary Advisory"| Gemini["Google Gemini (gemini-2.5-flash)"]
+  Stage2 -->|"Fallback Advisory"| Ollama["Local Ollama (llama3.1:8b)"]
+  Stage2 -->|"Optional Graph"| Neo4j["Neo4j 5 (:7687)"]
+
+  Stage3 -->|"Persist Report + Trace"| DB["SQLite (amacti.db) / PostgreSQL (:5432)"]
+  API -->|"/metrics"| Prom["Prometheus (:9090)"] --> Graf["Grafana (:3001)"]
+  Stage3 -->|"Batch Span Export"| LF["Langfuse (:3002)"]
+```
+
+### 6.2 Multi-Agent Investigation & Guardrail Workflow
+
+```mermaid
+flowchart LR
+  Input["Submitted URL / Replay Case"] --> Init["Create TraceCollector (correlation_id + root span)"]
+  Init --> S1["Stage 1 Parallel Collectors"]
+
+  subgraph S1["Stage 1 Parallel Collectors"]
+    A1["url_analysis (local)"]
+    A2["domain_intel (typosquat + DNS + RDAP)"]
+    A3["dns_infra (DNS + TCP + TLS)"]
+    A4["reputation (VirusTotal / replay)"]
+    A5["threat_intel (MITRE mapper)"]
+    A6["visual_analysis (Playwright gate)"]
+  end
+
+  A3 -->|"DNS_NXDOMAIN?"| G1{"outbound_browser_target_guardrail"}
+  G1 -->|"Block (dispatched=false)"| SkipPW["Skip Playwright Capture"]
+  G1 -->|"Allow (dispatched=true)"| RunPW["Isolated Chromium Capture"]
+
+  S1 --> H1["Agent Handoffs (evidence_ids)"]
+  H1 --> S2["Stage 2 Enrichment"]
+
+  subgraph S2["Stage 2 Enrichment & Advisory"]
+    E1["episodic_memory (Neo4j)"]
+    E2["debate_verification"]
+    GW["ModelGateway (Gemini -> Ollama -> Unavailable)"]
+  end
+
+  GW --> G2["advisory_verdict_isolation_guardrail (affects_verdict=false)"]
+  S2 --> S3["Stage 3 Deterministic Scoring"]
+  G2 --> S3
+  S3 --> G3{"verdict_evidence_sufficiency_gate"}
+  G3 -->|"Insufficient"| OutInsuff["INSUFFICIENT_EVIDENCE"]
+  G3 -->|"Sufficient / Partial"| OutVerdict["BENIGN / SUSPICIOUS / MALICIOUS"]
+```
+
+### 6.3 Investigation & Tool Execution State Diagram
+
+```mermaid
+stateDiagram-v2
+  [*] --> Idle: Dashboard Loaded (No Verdict)
+  Idle --> Pending: Submit URL or Replay Case
+  Pending --> Stage1Running: Start Parallel Collectors
+
+  state Stage1Running {
+    [*] --> ToolDispatch
+    ToolDispatch --> Local: Local heuristic / lexical
+    ToolDispatch --> External: Live DNS / TLS / RDAP / Browser
+    ToolDispatch --> Replay: Offline fixture snapshot
+    ToolDispatch --> Blocked: Guardrail / Missing API key
+    ToolDispatch --> Skipped: Optional service disabled
+    ToolDispatch --> TimedOut: Exceeds tool_timeout_seconds
+  }
+
+  Stage1Running --> Stage2Enrichment: Collect Evidence + Handoffs
+  Stage2Enrichment --> Stage3Scoring: Advisory Isolated
+  Stage3Scoring --> Completed: Report + Trace Persisted
+  Stage3Scoring --> PartialSaved: Persistence Partial / Timeout
+  Pending --> Cancelled: Client Cancel / Disconnect
+  Completed --> [*]
+  PartialSaved --> [*]
+  Cancelled --> [*]
+```
+
+### 6.4 Real-Time WebSocket Streaming, Redaction & Observability Sequence
+
+```mermaid
+sequenceDiagram
+  participant U as Analyst / Admin Browser
+  participant FE as React Dashboard (:3000)
+  participant WS as FastAPI /ws/investigate
+  participant O as Orchestrator + Agents
+  participant MG as ModelGateway (Gemini / Ollama)
+  participant DB as SQLite / PostgreSQL
+  participant LF as Langfuse (:3002)
+
+  U->>FE: Enter Token (In-Memory) & Submit URL
+  FE->>WS: Connect WS + Send InvestigationRequest
+  WS->>O: orchestrator.run(request, status_callback)
+  O-->>WS: agent_started / tool_completed / guardrail_evaluated (Sanitized)
+  WS-->>FE: Stream v3.0 Events (Secrets Scrubbed)
+  O->>MG: analyze_threat(evidence_map)
+  MG->>MG: Try Gemini -> Fallback Ollama (Record usage & latency)
+  MG-->>O: Advisory Summary (affects_verdict=false)
+  O->>O: RiskAnalysisAgent (SCORE_MATRIX_V1)
+  O->>DB: Save InvestigationReport + InvestigationTrace
+  O->>LF: export_trace_to_langfuse(batch)
+  O-->>WS: model_advisory_completed + scorer_completed + trace_persisted
+  WS-->>FE: COMPLETE (Hydrate Trace Waterfall & Deep Links)
+```
+
+### 6.5 Security, RBAC & Secret Redaction Flow
+
+```mermaid
+flowchart LR
+  AdminTok["AMACTI_ADMIN_TOKEN (role=admin)"] -->|"In-Memory Only (No sessionStorage)"| Auth["auth.py (hmac.compare_digest)"]
+  UserTok["AMACTI_API_TOKEN (role=analyst)"] -->|"In-Memory Only"| Auth
+
+  Auth -->|"role == admin"| AdminRoutes["/gateway/gemini/key, /switch, /ollama/models, /tool-verify"]
+  Auth -->|"role != admin"| Deny403["403 Forbidden"]
+
+  AdminRoutes -->|"Write-Only Masked Input"| MemKey["settings.GEMINI_API_KEY (Process Memory Only)"]
+  MemKey -->|"Exception / Error Path"| Redact["redaction.py (Scrub AIza*, sk-*, Bearer *, Active Secrets)"]
+  Redact --> SafeOut["API Responses / WS Events / Traces / Logs / Langfuse"]
+```
+
+### 6.6 Trace & Persistence Data Model (ER Diagram)
+
+```mermaid
+erDiagram
+  INVESTIGATION ||--|| INVESTIGATION_TRACE : "has 1:1"
+  INVESTIGATION ||--o{ ANALYST_FEEDBACK : "receives"
+  INVESTIGATION_TRACE ||--o{ AGENT_EXECUTION : "contains"
+  AGENT_EXECUTION ||--o{ TOOL_CALL : "executes"
+  INVESTIGATION_TRACE ||--o{ GUARDRAIL_DECISION : "enforces"
+  INVESTIGATION_TRACE ||--o{ AGENT_HANDOFF : "transfers"
+  INVESTIGATION_TRACE ||--|| SCORING_TRACE : "produces"
+  INVESTIGATION_TRACE ||--o| MODEL_ADVISORY : "records"
+
+  INVESTIGATION {
+    string id PK
+    string owner_id
+    string target_url
+    string overall_verdict
+    int risk_score
+  }
+  INVESTIGATION_TRACE {
+    string investigation_id PK
+    string correlation_id
+    string activity_mode
+    string replay_case_id
+  }
+  TOOL_CALL {
+    string tool_call_id PK
+    string parent_id
+    string tool_name
+    string execution_kind
+    string policy_decision
+    string status
+  }
+```
+
