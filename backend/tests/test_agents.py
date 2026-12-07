@@ -1253,14 +1253,20 @@ async def test_browser_streaming_replay_fixture_timeout_and_cleanup(monkeypatch,
         events_to.append(ev)
 
     async def _slow_browser(url, inv_id):
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.6)
         return {"data_uri": "", "dom_data": {}}
 
+    class _FakeFastSocket:
+        def settimeout(self, t): pass
+        def connect_ex(self, addr): return 1
+        def close(self): pass
+
+    monkeypatch.setattr(socket, "socket", lambda *a, **kw: _FakeFastSocket())
     monkeypatch.setattr(browser_service, "capture_page_and_dom", _slow_browser)
     rep_to = await InvestigationOrchestrator().run(
         InvestigationRequest(url="https://clean-docs.example/guide", demo_mode=False),
         status_callback=_cap_to,
-        tool_timeout_seconds=0.06,
+        tool_timeout_seconds=0.25,
         investigation_timeout_seconds=5.0,
     )
     cap_failed = [e for e in events_to if e.get("tool") == "playwright_browser_capture" and e.get("event_type") == "tool_failed"]
