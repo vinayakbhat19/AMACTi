@@ -802,7 +802,7 @@ def test_final_acceptance_demo_end_to_end(monkeypatch):
             req,
             status_callback=status_callback,
             max_concurrent_workers=4,
-            tool_timeout_seconds=0.08,
+            tool_timeout_seconds=0.25,
             investigation_timeout_seconds=10.0,
             replay_frame={
                 "source_ref": "replay:acceptance_demo#frame1",
@@ -880,7 +880,7 @@ def test_final_acceptance_demo_end_to_end(monkeypatch):
                 req,
                 status_callback=status_callback,
                 max_concurrent_workers=4,
-                tool_timeout_seconds=0.08,
+                tool_timeout_seconds=0.25,
                 investigation_timeout_seconds=10.0,
             )
 

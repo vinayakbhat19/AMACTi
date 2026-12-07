@@ -49,8 +49,10 @@ jobs:
           PYTHONPATH: .
           ENABLE_PLAYWRIGHT: "false"
           PLAYWRIGHT_ISOLATED_SANDBOX_ENABLED: "false"
+          ENABLE_LIVE_INTERNET_TOOLS: "false"
+          ENABLE_LANGFUSE_EXPORT: "false"
         run: |
-          pytest backend/tests/test_api.py backend/tests/test_agents.py backend/tests/test_ml.py -k "not test_investigate_and_feedback" -v
+          pytest backend/tests/test_api.py backend/tests/test_agents.py backend/tests/test_ml.py backend/tests/test_traces.py backend/tests/test_security_and_proving.py -k "not test_investigate_and_feedback" -v
           rm -f ci_test.db
 
       - name: Run offline replay evaluation suite (Phase 6 gates)

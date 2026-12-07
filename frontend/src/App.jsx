@@ -383,7 +383,7 @@ export default function App() {
 
   // Simulation Steps
   const beginMeetingAssembly = useCallback(() => {
-    setPhase('CALL_MEETING');
+    setPhase('FLY_TO_DESK');
     setProgress(0);
     setManager((prev) => ({ ...prev, flying: false }));
     setFile({ visible: true, pos: { x: 480, y: 282 } });
@@ -536,8 +536,8 @@ export default function App() {
       lastTime = now;
 
       const s = simRef.current;
-      // When backend WebSocket streaming is active, backend events drive phases & agent states rather than blind timer progression.
-      if (s.playing && s.phase !== 'IDLE' && s.phase !== 'DASHBOARD_READY' && streamStateRef.current.status !== 'streaming') {
+      // Run the 3D office relay animation smoothly alongside live WebSocket streaming.
+      if (s.playing && s.phase !== 'IDLE' && s.phase !== 'DASHBOARD_READY') {
         const spd = s.speed;
 
         if (s.phase === 'FLY_TO_DESK') {
@@ -769,7 +769,7 @@ export default function App() {
     setVerdict('insufficient_evidence');
     reportRef.current = null;
     setCurrentReport(null);
-    setPhase('CALL_MEETING');
+    setPhase('FLY_TO_DESK');
     setProgress(0);
     setPlaying(true);
     setCompleted(new Set());
@@ -880,11 +880,8 @@ export default function App() {
         }
 
         if (evt?.event_type === 'investigation_started') {
-          setPhase('CALL_MEETING');
-          setManager((m) => ({ ...m, pos: { ...MGR_DESK }, flying: false }));
           setStageStatusLabel('Backend Orchestrator Started — Running Sensors');
         } else if (evt?.event_type === 'agent_started' || evt?.event_type === 'tool_started') {
-          setPhase('AGENT_WORK');
           setStageStatusLabel(`${evt.agent_name || evt.agent_id || 'Agents'} Active`);
         }
 
@@ -902,27 +899,21 @@ export default function App() {
           }
         }
 
-        // Synchronize office agent cards & workstation completions directly from stream state
-        const doneSet = new Set();
+        // Synchronize live scores & outputs from stream state without interrupting 3D character movement
         const nextOutputs = {};
         setAgents((prev) =>
           prev.map((a) => {
             const wsMeta = nextStream.workstationScores[a.id];
-            if (wsMeta?.done) doneSet.add(a.id);
             const activeAgentGroup = Object.values(nextStream.agentGroups).find((g) => g.workstationIds.includes(a.id));
             if (activeAgentGroup?.evidence?.summary) {
               nextOutputs[a.id] = activeAgentGroup.evidence.summary;
             }
             return {
               ...a,
-              working: Boolean(wsMeta?.working),
-              done: Boolean(wsMeta?.done),
               score: typeof wsMeta?.score === 'number' ? wsMeta.score : a.score,
-              pos: wsMeta?.working ? { ...a.desk } : a.pos,
             };
           })
         );
-        if (doneSet.size > 0) setCompleted(doneSet);
         if (Object.keys(nextOutputs).length > 0) {
           setOutputs((prev) => ({ ...prev, ...nextOutputs }));
         }
