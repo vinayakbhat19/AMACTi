@@ -263,6 +263,10 @@ export default function App() {
     reader.readAsText(uploadedFile);
   };
 
+  // Decoupled completion gates for backend agents vs 3D office animation
+  const backendDoneRef = useRef(false);
+  const animDoneRef = useRef(false);
+
   // Ref for animation loop
   const simRef = useRef({
     phase,
@@ -383,7 +387,9 @@ export default function App() {
 
   // Simulation Steps
   const beginMeetingAssembly = useCallback(() => {
-    setPhase('FLY_TO_DESK');
+    simRef.current.phase = 'CALL_MEETING';
+    simRef.current.progress = 0;
+    setPhase('CALL_MEETING');
     setProgress(0);
     setManager((prev) => ({ ...prev, flying: false }));
     setFile({ visible: true, pos: { x: 480, y: 282 } });
@@ -406,6 +412,9 @@ export default function App() {
   }, [addLog]);
 
   const beginAgentWork = useCallback((idx) => {
+    simRef.current.activeIdx = idx;
+    simRef.current.phase = 'AGENT_WORK';
+    simRef.current.progress = 0;
     setActiveIdx(idx);
     setPhase('AGENT_WORK');
     setProgress(0);
@@ -437,20 +446,32 @@ export default function App() {
   }, [agents, addLog]);
 
   const finishAllAndOpenDashboard = useCallback(() => {
+    animDoneRef.current = true;
+    simRef.current.phase = 'DASHBOARD_READY';
+    simRef.current.playing = false;
+    simRef.current.progress = 1;
     setPhase('DASHBOARD_READY');
     setPlaying(false);
+    setProgress(1);
     setFile((prev) => ({ ...prev, visible: false }));
     const rep = reportRef.current || currentReport;
-    if (rep) {
+    if (rep || backendDoneRef.current) {
       const effVerdict = normalizeReportVerdict(rep.overall_verdict);
       const effScore = typeof rep.risk_score === 'number' ? rep.risk_score : threatScore;
+      const repPresence = rep.evidence_quality?.site_presence || rep.decision_matrix?.site_presence || null;
+      const isMissingDomain = repPresence === 'DOMAIN_NOT_PRESENT' || (effVerdict === 'insufficient_evidence' && rep.decision_matrix?.dns_resolvable === false);
+      const isPlaceholder = repPresence === 'PLACEHOLDER_COMING_SOON';
       const vLabel =
         effVerdict === 'malicious'
           ? '⛔ MALICIOUS'
           : effVerdict === 'suspicious'
           ? '⚠️ SUSPICIOUS'
+          : isMissingDomain
+          ? '🚫 URL NOT PRESENT (NXDOMAIN)'
           : effVerdict === 'insufficient_evidence'
           ? '❓ INSUFFICIENT EVIDENCE'
+          : isPlaceholder
+          ? '🚧 COMING SOON / PLACEHOLDER'
           : '✅ CLEAN';
       setStageStatusLabel(`Live Analysis Complete — ${vLabel}`);
       setNarration(
@@ -473,6 +494,8 @@ export default function App() {
   }, [currentReport, backendStatus, threatScore, allIoCs.length, addLog]);
 
   const beginReturnToOwnDesk = useCallback((idx) => {
+    simRef.current.phase = 'RETURN_TO_DESK';
+    simRef.current.progress = 0;
     setPhase('RETURN_TO_DESK');
     setProgress(0);
     const cur = agents[idx];
@@ -499,6 +522,8 @@ export default function App() {
 
     if (idx < 7) {
       const next = agents[idx + 1];
+      simRef.current.phase = 'PASS_TO_RIGHT';
+      simRef.current.progress = 0;
       setPhase('PASS_TO_RIGHT');
       setProgress(0);
       setAgents((prev) =>
@@ -511,6 +536,8 @@ export default function App() {
         </>
       );
     } else {
+      simRef.current.phase = 'RETURN_TO_MANAGER';
+      simRef.current.progress = 0;
       setPhase('RETURN_TO_MANAGER');
       setProgress(0);
       setAgents((prev) =>
@@ -526,7 +553,25 @@ export default function App() {
     }
   }, [agents, outputs, addLog]);
 
-  // Main Simulation Step per frame
+  const transitionsRef = useRef({
+    beginMeetingAssembly,
+    beginAgentWork,
+    beginPassToRight,
+    beginReturnToOwnDesk,
+    finishAllAndOpenDashboard,
+  });
+
+  useEffect(() => {
+    transitionsRef.current = {
+      beginMeetingAssembly,
+      beginAgentWork,
+      beginPassToRight,
+      beginReturnToOwnDesk,
+      finishAllAndOpenDashboard,
+    };
+  }, [beginMeetingAssembly, beginAgentWork, beginPassToRight, beginReturnToOwnDesk, finishAllAndOpenDashboard]);
+
+  // Main Simulation Step per frame (runs in a single stable rAF loop; never tears down on state updates)
   useEffect(() => {
     let animId = null;
     let lastTime = performance.now();
@@ -536,12 +581,13 @@ export default function App() {
       lastTime = now;
 
       const s = simRef.current;
-      // Run the 3D office relay animation smoothly alongside live WebSocket streaming.
+      const tr = transitionsRef.current;
       if (s.playing && s.phase !== 'IDLE' && s.phase !== 'DASHBOARD_READY') {
         const spd = s.speed;
 
         if (s.phase === 'FLY_TO_DESK') {
           const nextProg = Math.min(1, s.progress + dt * 0.95 * spd);
+          s.progress = nextProg;
           const e = ease(nextProg);
           setManager((m) => ({
             ...m,
@@ -551,9 +597,10 @@ export default function App() {
             }
           }));
           setProgress(nextProg);
-          if (nextProg >= 1) beginMeetingAssembly();
+          if (nextProg >= 1) tr.beginMeetingAssembly();
         } else if (s.phase === 'CALL_MEETING') {
           const nextProg = Math.min(1, s.progress + dt * 0.95 * spd);
+          s.progress = nextProg;
           const e = ease(nextProg);
           setAgents((prev) =>
             prev.map((a) => ({
@@ -567,10 +614,11 @@ export default function App() {
           setProgress(nextProg);
           if (nextProg >= 1) {
             setAgents((prev) => prev.map((a) => ({ ...a, moving: false })));
-            beginAgentWork(0);
+            tr.beginAgentWork(0);
           }
         } else if (s.phase === 'AGENT_WORK') {
           const nextProg = Math.min(1, s.progress + dt * 0.7 * spd);
+          s.progress = nextProg;
           const mp = Math.min(1, nextProg / 0.35);
           const e = ease(mp);
           setAgents((prev) =>
@@ -586,9 +634,10 @@ export default function App() {
           const cur = s.agents[s.activeIdx];
           if (cur) setFile({ visible: true, pos: { x: cur.pos.x + 12, y: cur.pos.y - 14 } });
           setProgress(nextProg);
-          if (nextProg >= 1) beginPassToRight(s.activeIdx);
+          if (nextProg >= 1) tr.beginPassToRight(s.activeIdx);
         } else if (s.phase === 'PASS_TO_RIGHT') {
           const nextProg = Math.min(1, s.progress + dt * 1.2 * spd);
+          s.progress = nextProg;
           const e = ease(nextProg);
           const cur = s.agents[s.activeIdx];
           if (cur) {
@@ -606,10 +655,11 @@ export default function App() {
             setAgents((prev) =>
               prev.map((a, i) => (i === s.activeIdx ? { ...a, moving: false } : a))
             );
-            beginReturnToOwnDesk(s.activeIdx);
+            tr.beginReturnToOwnDesk(s.activeIdx);
           }
         } else if (s.phase === 'RETURN_TO_DESK') {
           const nextProg = Math.min(1, s.progress + dt * 1.2 * spd);
+          s.progress = nextProg;
           const e = ease(nextProg);
           const cur = s.agents[s.activeIdx];
           const next = s.agents[s.activeIdx + 1];
@@ -628,10 +678,11 @@ export default function App() {
             setAgents((prev) =>
               prev.map((a, i) => (i === s.activeIdx ? { ...a, moving: false } : a))
             );
-            beginAgentWork(s.activeIdx + 1);
+            tr.beginAgentWork(s.activeIdx + 1);
           }
         } else if (s.phase === 'RETURN_TO_MANAGER') {
           const nextProg = Math.min(1, s.progress + dt * 1.15 * spd);
+          s.progress = nextProg;
           const e = ease(nextProg);
           const a8 = s.agents[7];
           if (a8) {
@@ -645,7 +696,7 @@ export default function App() {
             setFile({ visible: true, pos: { x: a8.pos.x - 10, y: a8.pos.y - 14 } });
           }
           setProgress(nextProg);
-          if (nextProg >= 1) finishAllAndOpenDashboard();
+          if (nextProg >= 1) tr.finishAllAndOpenDashboard();
         }
       }
 
@@ -654,16 +705,20 @@ export default function App() {
 
     animId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(animId);
-  }, [beginMeetingAssembly, beginAgentWork, beginPassToRight, beginReturnToOwnDesk, finishAllAndOpenDashboard]);
+  }, []);
 
   const applyCompletedReport = (rep, { persistenceFailed = false, persistenceError = null } = {}) => {
+    backendDoneRef.current = true;
     reportRef.current = rep;
     setCurrentReport(rep);
     setBackendStatus('complete');
-    setPhase('DASHBOARD_READY');
-    setPlaying(false);
-    setFile((prev) => ({ ...prev, visible: false }));
-    setManager((m) => ({ ...m, pos: { ...MGR_DESK }, flying: false }));
+    const animStillRunning = Boolean(!animDoneRef.current && simRef.current?.playing && simRef.current?.phase !== 'IDLE' && simRef.current?.phase !== 'DASHBOARD_READY');
+    if (!animStillRunning) {
+      setPhase('DASHBOARD_READY');
+      setPlaying(false);
+      setFile((prev) => ({ ...prev, visible: false }));
+      setManager((m) => ({ ...m, pos: { ...MGR_DESK }, flying: false }));
+    }
 
     if (!rep) return;
 
@@ -687,15 +742,17 @@ export default function App() {
     if (typeof rep.risk_score === 'number') {
       setThreatScore(rep.risk_score);
     }
-    setStageStatusLabel(
-      persistenceFailed
-        ? `Analysis Complete (Save Failed) — ${vLabel}`
-        : `Live Analysis Complete — ${vLabel}`
-    );
-    if (rep.decision_matrix?.arbiter_rationale) {
-      setNarration(
-        buildDecisionSynthesisNarration(vLabel, rep.risk_score, rep.decision_matrix.arbiter_rationale)
+    if (!animStillRunning) {
+      setStageStatusLabel(
+        persistenceFailed
+          ? `Analysis Complete (Save Failed) — ${vLabel}`
+          : `Live Analysis Complete — ${vLabel}`
       );
+      if (rep.decision_matrix?.arbiter_rationale) {
+        setNarration(
+          buildDecisionSynthesisNarration(vLabel, rep.risk_score, rep.decision_matrix.arbiter_rationale)
+        );
+      }
     }
 
     const breakdown = rep.decision_matrix?.weights_breakdown || [];
@@ -714,18 +771,22 @@ export default function App() {
           updatedOutputs[a.id] = text;
         }
         doneIds.add(a.id);
-        return {
-          ...a,
-          pos: { ...a.desk },
-          target: { ...a.desk },
-          moving: false,
-          working: false,
-          done: true,
-          score
-        };
+        return animStillRunning
+          ? { ...a, score }
+          : {
+              ...a,
+              pos: { ...a.desk },
+              target: { ...a.desk },
+              moving: false,
+              working: false,
+              done: true,
+              score
+            };
       })
     );
-    setCompleted(doneIds);
+    if (!animStillRunning) {
+      setCompleted(doneIds);
+    }
     setOutputs(updatedOutputs);
 
     const newIoCs = [];
@@ -764,11 +825,17 @@ export default function App() {
     wsAbortRef.current?.();
     wsAbortRef.current = null;
 
+    backendDoneRef.current = false;
+    animDoneRef.current = false;
     setActiveUrl(target);
     setBackendStatus('pending');
     setVerdict('insufficient_evidence');
     reportRef.current = null;
     setCurrentReport(null);
+    simRef.current.phase = 'FLY_TO_DESK';
+    simRef.current.progress = 0;
+    simRef.current.activeIdx = 0;
+    simRef.current.playing = true;
     setPhase('FLY_TO_DESK');
     setProgress(0);
     setPlaying(true);
