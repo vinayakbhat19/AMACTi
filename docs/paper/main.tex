@@ -1,0 +1,154 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{listings}
+
+\begin{document}
+
+\title{AMACTi: An Observable, Guardrail-Gated Multi-Agent Architecture for Deterministic-First Phishing and Malicious URL Investigation}
+
+\author{\IEEEauthorblockN{Vinayak Bhat}
+\IEEEauthorblockA{\textit{Department of Computer Science and Cybersecurity Engineering} \\
+\textit{AMACTi Research Project} \\
+Repository: \url{https://github.com/vinayakbhat19/AMACTi.git}}
+}
+
+\maketitle
+
+\begin{abstract}
+Automated phishing and malicious URL detection systems increasingly rely on Large Language Models (LLMs) and multimodal vision-language pipelines to reason over deceptive domains, webpage Document Object Model (DOM) structures, and visual brand impersonation. However, deploying purely LLM-driven or reference-based detectors in Security Operations Centers (SOCs) exposes four operational vulnerabilities: (1) \textit{verdict fragility}, wherein model hallucinations, API quota exhaustion, or adversarial prompt injection directly corrupt classification outcomes; (2) \textit{silent partial-failure conflation}, where unreachable (\texttt{NXDOMAIN}) or feed-sparse targets are misclassified as benign; (3) \textit{absence of execution provenance}, leaving analysts unable to distinguish local heuristics from external network dispatches, offline replays, or timeouts; and (4) \textit{credential and SSRF exposure} during live browser inspection.
+
+We present \textbf{AMACTi} (Autonomous Multi-Agent Cyber Threat Intelligence), a hybrid, observable multi-agent investigation system that decouples parallel evidence collection, advisory-only LLM synthesis, and deterministic weighted scoring. AMACTi orchestrates nine specialized agents across three staged execution waves, enforcing a 5-channel evidence-sufficiency gate (\texttt{SCORE\_MATRIX\_V1}) while isolating cloud (\textbf{Google Gemini \texttt{gemini-2.5-flash}}) and local (\textbf{Ollama \texttt{llama3.1:8b}}) LLMs to non-authoritative advisory roles (\texttt{affects\_verdict = False}). Live browser inspection executes inside a secret-stripped subprocess guarded by pre-flight \texttt{DNS\_NXDOMAIN} and SSRF IP filters. Across a 16-case curated offline replay suite (\texttt{amacti-replay-eval-v1}), AMACTi achieves a \textbf{1.00 F1-score} on the held-out evaluation split with a \textbf{0.00 false positive rate} on benign lookalikes, a \textbf{2.59$\times$ p50 concurrency speedup} under bounded parallelism (\texttt{MAX\_CONCURRENT\_WORKERS = 4}), and a \textbf{100\% pass rate} across 49 automated security, trace, and agent tests, with full span export to Langfuse, Prometheus, and Grafana.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Phishing Detection, Multi-Agent Systems, Observable AI, Large Language Models, Guardrails, Deterministic Scoring, Cybersecurity Telemetry
+\end{IEEEkeywords}
+
+\section{Introduction}
+Phishing remains the predominant initial-access vector in enterprise and consumer cyberattacks. Contemporary campaigns combine ephemeral domain registrations, brand-impersonating subdomains, cloaking redirects, and credential-harvesting forms engineered to evade static blocklists and single-modality classifiers.
+
+Early machine-learning detectors such as URLNet~\cite{le2018urlnet} applied character- and word-level Convolutional Neural Networks (CNNs) directly to raw URL strings, achieving strong lexical pattern recognition without requiring live network context. Subsequent computer-vision frameworks---notably Phishpedia~\cite{lin2021phishpedia} and PhishIntention~\cite{liu2022phishintention}---introduced Siamese logo matching and dynamic credential-intention verification on rendered webpage screenshots. More recently, KnowPhish~\cite{li2024knowphish}, PhishIntentionLLM~\cite{phishintentionllm2025}, PhishDebate~\cite{phishdebate2025}, MemoPhishAgent~\cite{memophishagent2026}, and MultiPhishGuard~\cite{multiphishguard2025} demonstrated that Multimodal LLMs (MLLMs) and multi-agent debate architectures can reason over HTML, brand knowledge graphs, and visual cues.
+
+Despite these advances, transitioning agentic phishing detectors from offline benchmarks to production SOC workflows exposes four critical engineering gaps:
+\begin{enumerate}
+    \item \textbf{Unbounded LLM Authority:} Allowing an LLM to emit the authoritative verdict exposes the pipeline to stochastic non-determinism, upstream rate limits, and indirect prompt injection embedded in malicious HTML.
+    \item \textbf{Silent Partial-Failure Conflation:} When DNS, WHOIS/RDAP, or threat-intelligence feeds time out or are unconfigured, naive aggregators treat missing signals as zero risk, falsely clearing unreachable or unverified hosts.
+    \item \textbf{Lack of Execution Provenance:} Existing academic prototypes rarely distinguish \textit{local heuristics}, \textit{external network dispatches}, \textit{offline replay fixtures}, \textit{guardrail blocks}, and \textit{timeouts} at the individual tool-call level.
+    \item \textbf{Credential and SSRF Exposure:} Running headless Chromium or LLM clients in-process with environment secrets risks Server-Side Request Forgery (SSRF) against internal metadata services and credential leakage into logs, traces, or WebSocket streams.
+\end{enumerate}
+
+\subsection{Contributions}
+This paper makes four primary contributions:
+\begin{itemize}
+    \item \textbf{Deterministic-First Multi-Agent Architecture:} A 3-stage \texttt{asyncio} orchestrator (\texttt{InvestigationOrchestrator}) coordinating nine specialized agents with bounded concurrency (\texttt{MAX\_CONCURRENT\_WORKERS = 4}), dual deadlines, and strict LLM verdict isolation (\texttt{affects\_verdict = False}).
+    \item \textbf{Evidence-Sufficiency and Contradiction Gating:} \texttt{RiskAnalysisAgent} (\texttt{SCORE\_MATRIX\_V1}) requires corroborating sensor coverage before clearing or convicting targets, abstaining to \texttt{INSUFFICIENT\_EVIDENCE} when critical channels are absent.
+    \item \textbf{End-to-End Observability and Provenance:} A structured \texttt{InvestigationTrace} schema capturing parent-child spans, per-tool \texttt{execution\_kind}, guardrail decisions, and agent handoffs, exported to Langfuse and Prometheus/Grafana.
+    \item \textbf{Defense-in-Depth Security:} Fail-closed Bearer RBAC (\texttt{analyst} vs. \texttt{admin}), in-memory-only frontend credentials, secret-stripped Playwright subprocesses, and centralized regex/configured-secret redaction (\texttt{redaction.py}) verified across error paths.
+\end{itemize}
+
+\section{Literature Survey and Comparative Positioning}
+Automated phishing detection has evolved across three paradigms: lexical deep learning, visual/reference-based detection, and LLM-driven multi-agent reasoning. Table~\ref{tab:lit_comparison} summarizes representative systems alongside AMACTi.
+
+\begin{table*}[t]
+\centering
+\caption{Comparison of AMACTi with Representative Phishing Detection Frameworks}
+\label{tab:lit_comparison}
+\begin{tabular}{llllll}
+\toprule
+\textbf{System / Paper} & \textbf{Year / Venue} & \textbf{Core Methodology} & \textbf{Evaluation Scale} & \textbf{Reported Performance} & \textbf{Observability \& Guardrails} \\
+\midrule
+URLNet~\cite{le2018urlnet} & 2018 (arXiv) & Char + Word CNN on URL & Large-scale URL corpus & Strong lexical baseline & None (black-box CNN) \\
+Phishpedia~\cite{lin2021phishpedia} & 2021 (USENIX Sec) & Siamese logo matching & 30K phish / 10K+ benign & 1,704 wild phish (1,133 zero-day) & Visual bbox; no DNS/LLM \\
+PhishIntention~\cite{liu2022phishintention} & 2022 (USENIX Sec) & Vision + credential check & $\sim$50K webpages & F1 $\sim$0.95; 86.5\% fewer FPs & Interaction trace; no SOC export \\
+KnowPhish~\cite{li2024knowphish} & 2024 (USENIX Sec) & Multimodal KG (20K brands) & Brand/HTML corpus & Outperforms logo-only RBPDs & KG matching; no OTEL/Langfuse \\
+PhishIntentionLLM~\cite{phishintentionllm2025} & 2025 (arXiv/ICDF2C) & Multi-agent RAG + GPT-4o & $\sim$2,000 intent samples & 0.7895 micro-prec; 0.8545 cred & Intent labels; LLM-coupled \\
+PhishDebate~\cite{phishdebate2025} & 2025 (arXiv) & 4-agent LLM debate & Real-world phishing & 98.2\% TPR / recall & Debate transcript; no det. gate \\
+MemoPhishAgent~\cite{memophishagent2026} & 2026 (ACL/OR) & Multimodal LLM + 5 tools & Live social-media URLs & +20\% recall over baselines & Episodic memory; LLM-coupled \\
+MultiPhishGuard~\cite{multiphishguard2025} & 2025 (AutoGen) & RL-weighted multi-agent & Phishing email/URLs & Improved multi-agent fusion & Agent logs; no SSRF gate \\
+\textbf{AMACTi (Ours)} & \textbf{2026} & \textbf{9-agent async + \texttt{SCORE\_MATRIX\_V1} + advisory LLM} & \textbf{16 replay + 2,500 synth + live} & \textbf{1.00 eval F1 (0.00 FPR); 2.59$\times$ speedup} & \textbf{Full Trace, \texttt{execution\_kind}, SSRF/RBAC, Langfuse/Grafana} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Limitations of Prior Work}
+While PhishDebate~\cite{phishdebate2025} and PhishIntentionLLM~\cite{phishintentionllm2025} demonstrate strong recall via multi-agent LLM reasoning, both couple the final classification directly to LLM generation. In contrast, AMACTi treats both cloud and local LLMs as non-authoritative advisors, guaranteeing reproducible verdicts even under complete LLM unavailability. Furthermore, unlike MemoPhishAgent~\cite{memophishagent2026}, which focuses on trajectory memory, AMACTi explicitly models tool-level execution provenance (\texttt{local}, \texttt{external}, \texttt{replay}, \texttt{cache}, \texttt{skip}, \texttt{block}, \texttt{timeout}) and enforces subprocess secret stripping for browser automation.
+
+\section{System Architecture and Multi-Agent Design}
+AMACTi is implemented in Python 3.12 using FastAPI, \texttt{asyncio}, SQLAlchemy, and Playwright on the backend, paired with a React 18 / Vite / Three.js dashboard on the frontend.
+
+\subsection{Three-Stage Orchestration Pipeline}
+Given a target URL $u$, \texttt{InvestigationOrchestrator} initializes a \texttt{TraceCollector} with a unique \texttt{correlation\_id} and executes three sequential stages:
+\begin{enumerate}
+    \item \textbf{Stage 1 (Parallel Collectors):} Six independent agents execute concurrently under an \texttt{asyncio.Semaphore(4)} cap: \texttt{url\_analysis} (lexical entropy, TLD/lure tokens), \texttt{domain\_intel} (Levenshtein/substring brand impersonation, DNS delegation, RDAP), \texttt{dns\_infra} (socket DNS, TCP ports, TLS handshake), \texttt{reputation} (VirusTotal / replay), \texttt{threat\_intel} (MITRE ATT\&CK mapping), and \texttt{visual\_analysis} (Playwright Chromium capture and DOM inspection, gated by \texttt{outbound\_browser\_target\_guardrail}).
+    \item \textbf{Stage 2 (Enrichment and Advisory):} \texttt{episodic\_memory} (Neo4j campaign correlation), \texttt{debate\_verification} (Prosecutor vs. Defender synthesis), and \texttt{ModelGatewayService.analyze\_threat} execute using Stage 1 evidence. The gateway attempts \textbf{Google Gemini (\texttt{gemini-2.5-flash})} first, falling back to \textbf{Local Ollama (\texttt{llama3.1:8b})} on error, and returning \texttt{unavailable} if neither is reachable.
+    \item \textbf{Stage 3 (Deterministic Scoring):} \texttt{RiskAnalysisAgent} (\texttt{SCORE\_MATRIX\_V1}) aggregates weighted contributions, checks cross-channel contradictions, and enforces \texttt{verdict\_evidence\_sufficiency\_gate}.
+\end{enumerate}
+
+\subsection{Deterministic Scoring and Sufficiency Formulation}
+Let $\mathcal{E} = \{e_1, \dots, e_k\}$ denote the collected \texttt{AgentEvidence} items. For each active rule $r_i \in \mathcal{R}$ with normalized weight $w_i$ and raw agent score $s_i \in [0, 100]$, the contribution is $\Delta_i = w_i \cdot s_i$. The final bounded score $S \in [0, 100]$ is:
+\begin{equation}
+S = \mathrm{round}\!\left(\min\!\left(100, \max\!\left(0, b_0 + \sum_{r_i \in \mathcal{R}} \Delta_i\right)\right)\right)
+\end{equation}
+where $b_0$ is the base score. Crucially, AMACTi evaluates a 5-channel sufficiency predicate $\Phi(\mathcal{E})$ over DNS resolution, WHOIS/RDAP, visual capture, external reputation, and lexical/domain signals. If $\Phi(\mathcal{E})$ is unsatisfied and strong static phishing indicators are absent, the gate overrides numeric thresholds and emits \texttt{INSUFFICIENT\_EVIDENCE} rather than \texttt{BENIGN}.
+
+\section{Security, Guardrails, and Credential Isolation}
+AMACTi enforces four defense-in-depth boundaries:
+\begin{itemize}
+    \item \textbf{Fail-Closed RBAC:} Constant-time \texttt{hmac.compare\_digest} validation separates \texttt{analyst} and \texttt{admin} roles; admin-only gateway mutation routes return \texttt{403 Forbidden} to ordinary analysts.
+    \item \textbf{In-Memory Frontend Credentials:} Auth/admin tokens are stored strictly in module-scoped JavaScript memory (\texttt{\_inMemoryAuthToken}), never in \texttt{sessionStorage} or \texttt{localStorage}, and masked inputs clear immediately on submit.
+    \item \textbf{Centralized Secret Redaction:} \texttt{redact\_secrets\_in\_text} scrubs \texttt{AIza...}, \texttt{sk-...}, \texttt{Bearer ...}, query/key parameters, and active configured credentials from exceptions, gateway logs, \texttt{TraceCollector}, WebSocket \texttt{v3.0} events, and Langfuse batches.
+    \item \textbf{Isolated Browser Subprocess:} \texttt{build\_sanitized\_worker\_env()} strips all API keys from the child Playwright process, while \texttt{validate\_outbound\_browser\_target} and \texttt{\_egress\_guard} block loopback, RFC1918, link-local, and \texttt{NXDOMAIN} targets pre-launch.
+\end{itemize}
+
+\section{Experimental Evaluation and Benchmarks}
+
+\subsection{Offline Replay Evaluation (\texttt{offline\_eval\_suite.py})}
+Evaluated on \texttt{amacti-replay-eval-v1} (16 curated fixtures: 4 dev, 12 held-out eval; \texttt{demo\_mode = False}), AMACTi achieved:
+\begin{itemize}
+    \item \textbf{Eval-Split F1-Score:} \textbf{1.00} (100\% exact/allowed match across 5 \texttt{MALICIOUS}, 5 \texttt{BENIGN}, and 2 \texttt{INSUFFICIENT\_EVIDENCE} cases).
+    \item \textbf{False Positive Rate:} \textbf{0.00} overall and \textbf{0.00} on benign lookalikes.
+    \item \textbf{Abstention & Score-Math Validity:} \textbf{1.00} (100\%).
+\end{itemize}
+
+\subsection{Concurrency and Timeout Resilience (\texttt{concurrency\_eval.py})}
+Under \texttt{MAX\_CONCURRENT\_WORKERS = 4}, AMACTi achieved a \textbf{2.59$\times$ p50 speedup} over sequential execution with \texttt{max\_interval\_overlap = 4}, \texttt{verdicts\_identical = True}, and \texttt{max\_model\_calls\_per\_run = 1}. Under simulated \texttt{reputation} timeout, all five remaining Wave-1 collectors completed and scoring finished deterministically.
+
+\subsection{Cloud vs. Local vs. Deterministic Comparison}
+Table~\ref{tab:model_comp} compares live execution on \texttt{https://example.com} across Cloud Gemini, Local Ollama, and Deterministic \texttt{SCORE\_MATRIX\_V1}.
+
+\begin{table}[h]
+\centering
+\caption{Live Model Gateway Comparison on \texttt{https://example.com}}
+\label{tab:model_comp}
+\begin{tabular}{lllll}
+\toprule
+\textbf{Provider} & \textbf{Model} & \textbf{Latency} & \textbf{Tokens (P/C/T)} & \textbf{Authority} \\
+\midrule
+Cloud LLM & \texttt{gemini-2.5-flash} & 8,919.62 ms & 508 / 115 / 623 & Advisory \\
+Local LLM & \texttt{llama3.1:8b} & 8,295.34 ms & 405 / 84 / 489 & Advisory \\
+Rules & \texttt{SCORE\_MATRIX\_V1} & $\sim$0.18 ms & 0 & \textbf{Authoritative} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Automated CI and Security Proving}
+GitHub Actions CI (\texttt{ubuntu-latest}, Run \texttt{47879565380}) passed all \textbf{49 backend tests} and frontend safety/build checks. The dedicated security suite (\texttt{test\_security\_and\_proving.py} + \texttt{test\_traces.py}) passed \textbf{8/8} tests, proving \texttt{403} admin isolation, mocked Gemini dispatch, zero-call guards, \texttt{execution\_kind} provenance, and error-path secret redaction.
+
+\section{Observability and Decoupled Visualization}
+AMACTi exports bounded-label Prometheus metrics (\texttt{/metrics}), scraped by Prometheus (\texttt{:9090}) and visualized in Grafana (\texttt{:3001}), alongside asynchronous Langfuse trace batches (\texttt{:3002}, HTTP \texttt{207}). On the frontend, dual completion latches (\texttt{backendDoneRef} and \texttt{animDoneRef}) decouple the 3D office relay animation from backend completion, deferring final verdict and score reveal until both finish.
+
+\section{Conclusion}
+AMACTi demonstrates that multi-agent LLM phishing systems can achieve deterministic reproducibility, strict credential and SSRF safety, and full-stack observability by isolating cloud and local LLMs to advisory roles while gating verdicts on multi-channel evidence sufficiency.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
