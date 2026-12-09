@@ -139,11 +139,11 @@ Rules & \texttt{SCORE\_MATRIX\_V1} & $\sim$0.18 ms & 0 & \textbf{Authoritative} 
 \end{tabular}
 \end{table}
 
-\subsection{Automated CI and Security Proving}
-GitHub Actions CI (\texttt{ubuntu-latest}, Run \texttt{47879565380}) passed all \textbf{49 backend tests} and frontend safety/build checks. The dedicated security suite (\texttt{test\_security\_and\_proving.py} + \texttt{test\_traces.py}) passed \textbf{8/8} tests, proving \texttt{403} admin isolation, mocked Gemini dispatch, zero-call guards, \texttt{execution\_kind} provenance, and error-path secret redaction.
+\subsection{Fault-Injection and Redaction Verification}
+Controlled fault-injection experiments confirm fail-closed \texttt{403} enforcement for non-privileged principals, zero-dispatch behavior when provider keys are absent or heuristic mode is active, and complete redaction of injected synthetic credentials across exception paths, trace records, WebSocket streams, and telemetry exports.
 
-\section{Observability and Decoupled Visualization}
-AMACTi exports bounded-label Prometheus metrics (\texttt{/metrics}), scraped by Prometheus (\texttt{:9090}) and visualized in Grafana (\texttt{:3001}), alongside asynchronous Langfuse trace batches (\texttt{:3002}, HTTP \texttt{207}). On the frontend, dual completion latches (\texttt{backendDoneRef} and \texttt{animDoneRef}) decouple the 3D office relay animation from backend completion, deferring final verdict and score reveal until both finish.
+\section{Observability and Execution Provenance}
+AMACTi exports bounded-label Prometheus metrics (\texttt{/metrics}) for investigation duration, per-agent latency, tool error/timeout rates, and guardrail outcomes, alongside asynchronous Langfuse span batches (HTTP \texttt{207}) for post-hoc forensic auditing.
 
 \section{Conclusion}
 AMACTi demonstrates that multi-agent LLM phishing systems can achieve deterministic reproducibility, strict credential and SSRF safety, and full-stack observability by isolating cloud and local LLMs to advisory roles while gating verdicts on multi-channel evidence sufficiency.
