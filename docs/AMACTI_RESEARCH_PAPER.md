@@ -1,10 +1,9 @@
 # AMACTi: An Observable, Guardrail-Gated Multi-Agent Architecture for Deterministic-First Phishing and Malicious URL Investigation
 
-**Authors:** Vinayak Bhat, Ashishir C, Sharan Kumar, Rohit Kumar  
+**SDM College of Engineering and Technology**  
+Department of Artificial Intelligence and Machine Learning  
 **Guide:** Dr. R. N. Yadwad  
-**Affiliation:** Department of Artificial Intelligence and Machine Learning, SDM College of Engineering and Technology  
-**Repository (TemoIT):** `https://github.com/vinayakbhat19/AMACTi.git`  
-**Date:** December 2026  
+**Authors:** Vinayak Bhat, Ashishir C, Sharan Kumar, Rohit Kumar  
 
 ---
 
